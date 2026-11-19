@@ -1,0 +1,218 @@
+//! The program's top level: owns every component and routes events to them.
+//!
+//! Keep this file boring. It should read as a table of "when X happens, tell
+//! Y"; anything with real logic belongs in the component it concerns.
+
+use std::time::{Duration, Instant};
+
+use crate::apps::{self, AppIdentity, AppList, ClickAction, WindowId};
+use crate::dock::{self, Dock};
+use crate::guardian;
+use crate::menu::{AppMenu, AppState, AppWindow, Command};
+use crate::pins::Pins;
+use crate::platform::taskbar::Suppressor;
+use crate::platform::window::{Event, Handler, MenuEntry, Window};
+use crate::platform::{monitor, overview, shell, toplevel};
+use crate::shelf::{self, Item};
+
+/// A slow heartbeat that re-asserts everything the event-driven paths are
+/// supposed to keep true. It makes missed notifications self-healing.
+const RECONCILE_TIMER: usize = 100;
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+
+const MENU_QUIT: u32 = 1;
+
+pub struct App {
+    window: Window,
+    suppressor: Suppressor,
+    apps: AppList,
+    pins: Pins,
+    /// What the dock is currently showing, in order.
+    items: Vec<Item>,
+    dock: Dock,
+}
+
+impl App {
+    pub fn new(window: Window) -> Self {
+        let suppressor = Suppressor::engage();
+        guardian::spawn(suppressor.original_auto_hide());
+
+        let mut app = Self {
+            window,
+            suppressor,
+            apps: AppList::default(),
+            pins: Pins::load(),
+            items: Vec::new(),
+            dock: Dock::new(window, monitor::primary()),
+        };
+        app.refresh();
+        window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
+        app
+    }
+
+    /// Re-reads which windows exist and updates the dock if its contents
+    /// would differ.
+    fn refresh(&mut self) {
+        let live: Vec<_> = toplevel::enumerate()
+            .into_iter()
+            .filter(apps::is_dock_candidate)
+            .map(|window| window.id)
+            .collect();
+        self.apps.reconcile(&live, toplevel::identify);
+        if let Some(foreground) = toplevel::foreground() {
+            self.apps.note_activated(foreground);
+        }
+        self.refresh_dock();
+    }
+
+    fn refresh_dock(&mut self) {
+        let items = shelf::arrange(self.pins.apps(), self.apps.apps());
+        if items != self.items {
+            self.dock.set_items(&items);
+            self.items = items;
+        }
+    }
+
+    fn click(&mut self, index: usize) {
+        match self.items.get(index).cloned() {
+            Some(Item::Launcher) => shell::toggle_start_menu(),
+            Some(Item::App { identity, .. }) => self.click_app(&identity),
+            None => {}
+        }
+    }
+
+    fn click_app(&mut self, identity: &AppIdentity) {
+        let Some(app) = self.apps.find(&identity.key) else {
+            log::info!("click on {}: launching", identity.key);
+            shell::launch(&identity.icon_sources);
+            return;
+        };
+        let action = app.click_action(toplevel::foreground(), toplevel::is_minimized);
+        log::info!("click on {}: {action:?}", identity.key);
+        match action {
+            Some(ClickAction::Raise(windows)) => {
+                toplevel::raise(&windows);
+                self.apps.note_activated(windows[0]);
+            }
+            Some(ClickAction::Restore(window)) => self.show_window(window),
+            None => {}
+        }
+    }
+
+    /// Brings a window to the front. The activation is recorded here rather
+    /// than when the shell reports it, so an immediate second click already
+    /// sees the new state.
+    fn show_window(&mut self, window: WindowId) {
+        toplevel::activate(window);
+        self.apps.note_activated(window);
+    }
+
+    fn context_menu(&mut self, index: Option<usize>) {
+        match index.and_then(|index| self.items.get(index)).cloned() {
+            Some(Item::App {
+                identity, pinned, ..
+            }) => self.app_menu(&identity, pinned),
+            Some(Item::Launcher) | None => self.dock_menu(),
+        }
+    }
+
+    /// The right-click menu for an app.
+    fn app_menu(&mut self, identity: &AppIdentity, pinned: bool) {
+        let running = self.apps.find(&identity.key);
+        let sources = running.map_or(&identity.icon_sources, |app| &app.identity.icon_sources);
+        let new_window = shell::new_window_executable(sources);
+        let windows: Vec<_> = running
+            .map(|app| app.windows.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|&id| AppWindow {
+                id,
+                title: toplevel::title(id),
+                minimized: toplevel::is_minimized(id),
+            })
+            .collect();
+        let menu = AppMenu::new(AppState {
+            windows: &windows,
+            focused: toplevel::foreground(),
+            pinned,
+            can_launch: !sources.is_empty(),
+            can_open_window: new_window.is_some(),
+        });
+
+        let command = self
+            .window
+            .popup_menu(menu.entries())
+            .and_then(|id| menu.command(id));
+        log::info!("menu on {}: {command:?}", identity.key);
+        let each_window = windows.iter().map(|window| window.id);
+        match command {
+            Some(Command::Show(window)) => self.show_window(window),
+            Some(Command::ShowAll) => {
+                overview::show(windows, self.dock.monitor(), self.window);
+            }
+            Some(Command::ToggleKeep) => {
+                self.pins.toggle(identity);
+                self.refresh_dock();
+            }
+            Some(Command::MinimizeAll) => each_window.for_each(toplevel::minimize),
+            Some(Command::Quit) => each_window.for_each(toplevel::close),
+            Some(Command::Open | Command::OpenAnother) => shell::launch(sources),
+            Some(Command::NewWindow) => {
+                if let Some(executable) = new_window {
+                    shell::open_new_window(executable);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The menu for the dock itself.
+    fn dock_menu(&mut self) {
+        let entries = [MenuEntry::Item {
+            id: MENU_QUIT,
+            label: "Quit Andril".into(),
+            checked: false,
+        }];
+        if self.window.popup_menu(&entries) == Some(MENU_QUIT) {
+            self.window.close();
+        }
+    }
+}
+
+impl Handler for App {
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::PointerMoved {
+                position,
+                dy,
+                relative,
+            } => {
+                let screen = self.dock.monitor().bounds;
+                self.dock
+                    .on_pointer(Instant::now(), position, dy, relative, || {
+                        toplevel::foreground_is_fullscreen(screen)
+                    });
+            }
+            Event::Timer(dock::ANIMATION_TIMER) => self.dock.on_tick(Instant::now()),
+            Event::Timer(RECONCILE_TIMER) => {
+                self.suppressor.enforce();
+                self.refresh();
+            }
+            Event::Timer(_) => {}
+            Event::WindowsChanged => self.refresh(),
+            Event::Click(point) => {
+                if let Some(index) = self.dock.item_at(point) {
+                    self.click(index);
+                }
+            }
+            Event::ContextMenu(point) => self.context_menu(self.dock.item_at(point)),
+            Event::OverviewSelected(window) => self.show_window(window),
+            Event::DisplayChanged => {
+                self.dock.set_monitor(monitor::primary());
+                self.suppressor.enforce();
+            }
+            Event::TaskbarCreated => self.suppressor.enforce(),
+            Event::SessionEnding => self.suppressor.release(),
+        }
+    }
+}
