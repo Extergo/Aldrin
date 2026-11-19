@@ -1,23 +1,26 @@
-//! The app drawer's window: full screen, keyboard-focused, faded in and out
-//! as a whole by the compositor.
+//! The Apps window: a floating, keyboard-focused panel with per-pixel alpha
+//! (rounded corners and a soft shadow), faded in and out as a whole.
 //!
 //! Like the dock window, it reports input as [`Event`]s through the one
-//! handler and draws whatever finished bitmap it is given. It decides
+//! handler and shows whatever finished bitmap it is given. It decides
 //! nothing.
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, GetDC,
-    InvalidateRect, PAINTSTRUCT, ReleaseDC, SetDIBitsToDevice,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA,
-    LoadCursorW, RegisterClassExW, SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW,
+    LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, Result, w};
 
@@ -26,8 +29,13 @@ use crate::geometry::{Point, Rect};
 use crate::render::Bitmap;
 
 const CLASS_NAME: windows::core::PCWSTR = w!("AndrilDrawer");
+const PAINT_REQUEST: u32 = WM_APP + 1;
 
-/// What happened in the drawer window.
+/// A repaint has been requested and not yet delivered, so further requests
+/// can be dropped: one paint covers them all.
+static PAINT_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// What happened in the Apps window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
     /// A printable character was typed.
@@ -50,11 +58,11 @@ pub enum Input {
     Deactivated { to_own_window: bool },
     /// Alt+F4 or another close request.
     CloseRequested,
-    /// The window needs its contents; reply with [`Drawer::present`].
+    /// Time to draw: reply with [`Drawer::present`].
     Paint,
 }
 
-/// A handle to the drawer window. Cheap to copy.
+/// A handle to the Apps window. Cheap to copy.
 #[derive(Clone, Copy)]
 pub struct Drawer(HWND);
 
@@ -75,7 +83,7 @@ impl Drawer {
             if RegisterClassExW(&class) == 0 {
                 return Err(Error::from_thread());
             }
-            // Layered for whole-window fades. Tool window: no Alt+Tab entry.
+            // Layered: per-pixel alpha. Tool window: no Alt+Tab entry.
             let window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 CLASS_NAME,
@@ -90,25 +98,24 @@ impl Drawer {
                 Some(instance),
                 None,
             )?;
-            SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA)?;
             Ok(Self(window))
         }
     }
 
-    /// Covers `bounds`, fully transparent, and takes the keyboard.
-    pub fn show(&self, bounds: Rect) {
-        self.set_opacity(0.0);
-        // SAFETY: places, shows and activates our own window. The process
+    /// Shows the window above everything and gives it the keyboard. Call
+    /// [`present`](Self::present) first so it has contents.
+    pub fn show(&self) {
+        // SAFETY: restacks, shows and activates our own window. The process
         // has just received the user's click, so it may take the foreground.
         unsafe {
             let _ = SetWindowPos(
                 self.0,
                 Some(HWND_TOPMOST),
-                bounds.left,
-                bounds.top,
-                bounds.width(),
-                bounds.height(),
-                SWP_SHOWWINDOW,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
             let _ = SetForegroundWindow(self.0);
         }
@@ -125,54 +132,153 @@ impl Drawer {
         let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
     }
 
-    /// 0.0 is invisible, 1.0 opaque.
-    pub fn set_opacity(&self, opacity: f32) {
-        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        // SAFETY: sets an attribute of our own layered window.
-        let _ = unsafe { SetLayeredWindowAttributes(self.0, COLORREF(0), alpha, LWA_ALPHA) };
-    }
-
-    /// Asks for a [`Input::Paint`] once pending input has been handled.
+    /// Asks for an [`Input::Paint`] once the input already queued has been
+    /// handled. Repeated requests before then cost nothing.
     pub fn invalidate(&self) {
-        // SAFETY: invalidates our own window's client area.
-        let _ = unsafe { InvalidateRect(Some(self.0), None, false) };
+        if !PAINT_PENDING.swap(true, Ordering::Relaxed) {
+            // SAFETY: posts a message with no pointers to our own window.
+            let _ = unsafe { PostMessageW(Some(self.0), PAINT_REQUEST, WPARAM(0), LPARAM(0)) };
+        }
     }
 
-    /// Draws `bitmap` at the window's top-left. Its alpha is ignored; the
-    /// drawer is opaque apart from its fades.
-    pub fn present(&self, bitmap: &Bitmap) {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: bitmap.width() as i32,
-                biHeight: -(bitmap.height() as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // SAFETY: the header describes exactly the bitmap's pixel buffer,
-        // which outlives the call; the DC is released afterwards.
+    /// Replaces the window's contents (premultiplied alpha), puts its
+    /// top-left at `origin`, and sets its overall opacity (0.0 to 1.0).
+    pub fn present(&self, bitmap: &Bitmap, origin: Point, opacity: f32) {
+        let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
+        let info = dib_header(width, height);
+        let blend = blend(opacity);
+        // SAFETY: the DIB section has exactly the bitmap's dimensions, so
+        // copying `pixels().len()` u32s fits. Every GDI object created here
+        // is released before returning.
         unsafe {
-            let dc = GetDC(Some(self.0));
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                bitmap.width(),
-                bitmap.height(),
-                0,
-                0,
-                0,
-                bitmap.height(),
-                bitmap.pixels().as_ptr().cast(),
-                &info,
-                DIB_RGB_COLORS,
-            );
-            ReleaseDC(Some(self.0), dc);
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let mut bits = std::ptr::null_mut();
+            if let Ok(section) =
+                CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                std::ptr::copy_nonoverlapping(
+                    bitmap.pixels().as_ptr(),
+                    bits.cast::<u32>(),
+                    bitmap.pixels().len(),
+                );
+                let previous = SelectObject(memory, section.into());
+                if let Err(error) = UpdateLayeredWindow(
+                    self.0,
+                    Some(screen),
+                    Some(&POINT {
+                        x: origin.x,
+                        y: origin.y,
+                    }),
+                    Some(&SIZE {
+                        cx: width,
+                        cy: height,
+                    }),
+                    Some(memory),
+                    Some(&POINT::default()),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                ) {
+                    log::warn!("could not draw the Apps window: {error}");
+                }
+                SelectObject(memory, previous);
+                let _ = DeleteObject(section.into());
+            }
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
         }
+    }
+
+    /// Changes only the overall opacity, keeping the contents.
+    pub fn set_opacity(&self, opacity: f32) {
+        let blend = blend(opacity);
+        // SAFETY: with no source DC, UpdateLayeredWindow keeps the current
+        // contents, position and size and applies only the blend.
+        let _ = unsafe {
+            UpdateLayeredWindow(
+                self.0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        };
+    }
+}
+
+/// Copies what is on screen inside `area`, for the panel's frosted glass.
+/// Call it while the Apps window is hidden, or it would copy itself.
+pub fn capture(area: Rect) -> Option<Bitmap> {
+    let (width, height) = (area.width(), area.height());
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let info = dib_header(width, height);
+    // SAFETY: the DIB section is `width` x `height` 32-bit pixels and is
+    // read only within that size, after BitBlt has returned. Every GDI
+    // object created here is released before returning.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        let pixels = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            .ok()
+            .and_then(|section| {
+                let previous = SelectObject(memory, section.into());
+                let copied = BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen),
+                    area.left,
+                    area.top,
+                    SRCCOPY,
+                )
+                .is_ok();
+                let pixels = copied.then(|| {
+                    std::slice::from_raw_parts(bits.cast::<u32>(), (width * height) as usize)
+                        .to_vec()
+                });
+                SelectObject(memory, previous);
+                let _ = DeleteObject(section.into());
+                pixels
+            });
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        // Screen pixels carry no alpha; `from_pixels` makes them opaque.
+        Bitmap::from_pixels(width as u32, height as u32, pixels?)
+    }
+}
+
+fn dib_header(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative height: rows are top-down, like `Bitmap`.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn blend(opacity: f32) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+        ..Default::default()
     }
 }
 
@@ -184,18 +290,10 @@ unsafe extern "system" fn window_procedure(
 ) -> LRESULT {
     let point = || Point::new(lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
     let input = match message {
-        WM_PAINT => {
-            dispatch(Event::Drawer(Input::Paint));
-            let mut paint = PAINTSTRUCT::default();
-            // SAFETY: validates the update region; drawing already happened
-            // in `present`.
-            unsafe {
-                BeginPaint(window, &mut paint);
-                let _ = EndPaint(window, &paint);
-            }
-            return LRESULT(0);
+        PAINT_REQUEST => {
+            PAINT_PENDING.store(false, Ordering::Relaxed);
+            Some(Input::Paint)
         }
-        WM_ERASEBKGND => return LRESULT(1),
         WM_CHAR => char::from_u32(wparam.0 as u32)
             .filter(|c| !c.is_control())
             .map(Input::Char),
@@ -224,7 +322,7 @@ unsafe extern "system" fn window_procedure(
         }
         WM_CLOSE => {
             dispatch(Event::Drawer(Input::CloseRequested));
-            // Never destroyed: the drawer lives as long as the program.
+            // Never destroyed: the window lives as long as the program.
             return LRESULT(0);
         }
         _ => None,

@@ -22,7 +22,6 @@ pub mod shell;
 pub mod taskbar;
 pub mod text;
 pub mod toplevel;
-pub mod wallpaper;
 pub mod window;
 
 use windows::Win32::Foundation::{HWND, RECT};

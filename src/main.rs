@@ -32,7 +32,12 @@ fn main() -> ExitCode {
         Ok(Command::Run) => run(),
         Ok(Command::Catalog(query)) => catalog_command(&query),
         Ok(Command::LaunchApp(target)) => launch_catalog_entry(&target),
-        Ok(Command::PreviewDrawer { path, query }) => preview_drawer(&path, &query),
+        Ok(Command::PreviewDrawer {
+            path,
+            query,
+            tab,
+            list,
+        }) => preview_drawer(&path, &query, tab, list),
         Ok(Command::Quit) => {
             window::close_running_instance();
             ExitCode::SUCCESS
@@ -95,10 +100,11 @@ fn catalog_command(query: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn preview_drawer(path: &str, query: &str) -> ExitCode {
+fn preview_drawer(path: &str, query: &str, tab: usize, list: bool) -> ExitCode {
     platform::process::init();
     let selected = (!query.is_empty()).then_some(0);
-    let result = launcher::preview(query, selected)
+    let view = list.then_some("list");
+    let result = launcher::preview(query, tab, view, selected)
         .map_err(|error| error.to_string())
         .and_then(|frame| std::fs::write(path, frame.to_bmp()).map_err(|e| e.to_string()));
     match result {

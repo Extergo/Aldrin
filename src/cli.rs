@@ -10,8 +10,8 @@ Usage: andril [COMMAND]
             List registered apps, optionally filtering their names
   launch-app APP_ID
             Open an exact app ID returned by catalog
-  preview-drawer FILE.bmp [QUERY]
-            Render the app drawer to an image (development aid)
+  preview-drawer FILE.bmp [--tab=N] [--list] [QUERY]
+            Render the Apps window to an image (development aid)
   autostart on|off
             Start Andril automatically at sign-in, or stop doing so
 ";
@@ -26,6 +26,8 @@ pub enum Command {
     PreviewDrawer {
         path: String,
         query: String,
+        tab: usize,
+        list: bool,
     },
     Autostart(bool),
     /// Internal: see `guardian.rs`.
@@ -44,10 +46,26 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         ["restore"] => Ok(Command::Restore),
         ["catalog", query @ ..] => Ok(Command::Catalog(query.join(" "))),
         ["launch-app", app_id] => Ok(Command::LaunchApp((*app_id).into())),
-        ["preview-drawer", path, query @ ..] => Ok(Command::PreviewDrawer {
-            path: (*path).into(),
-            query: query.join(" "),
-        }),
+        ["preview-drawer", path, rest @ ..] => {
+            let tab = rest
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--tab="))
+                .map(|n| n.parse().map_err(|_| format!("invalid tab: {n}")))
+                .transpose()?
+                .unwrap_or(0);
+            let list = rest.contains(&"--list");
+            let query: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|arg| !arg.starts_with("--"))
+                .collect();
+            Ok(Command::PreviewDrawer {
+                path: (*path).into(),
+                query: query.join(" "),
+                tab,
+                list,
+            })
+        }
         ["autostart", "on"] => Ok(Command::Autostart(true)),
         ["autostart", "off"] => Ok(Command::Autostart(false)),
         ["guardian", process_id, auto_hide @ ("0" | "1")] => process_id
@@ -96,9 +114,21 @@ mod tests {
             parse_str(&["preview-drawer", "out.bmp", "visual", "studio"]),
             Ok(Command::PreviewDrawer {
                 path: "out.bmp".into(),
-                query: "visual studio".into()
+                query: "visual studio".into(),
+                tab: 0,
+                list: false,
             })
         );
+        assert_eq!(
+            parse_str(&["preview-drawer", "out.bmp", "--tab=3", "--list"]),
+            Ok(Command::PreviewDrawer {
+                path: "out.bmp".into(),
+                query: String::new(),
+                tab: 3,
+                list: true,
+            })
+        );
+        assert!(parse_str(&["preview-drawer", "out.bmp", "--tab=x"]).is_err());
         assert!(parse_str(&["preview-drawer"]).is_err());
         assert!(parse_str(&["launch-app", "one", "two"]).is_err());
     }

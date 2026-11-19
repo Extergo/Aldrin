@@ -160,6 +160,59 @@ impl Bitmap {
         }
     }
 
+    /// Composites `src` with its top-left at `(x, y)`, cut to a rounded
+    /// rectangle of its own size with corner `radius`.
+    pub fn draw_rounded(&mut self, src: &Bitmap, x: i32, y: i32, radius: f32) {
+        let (w, h) = (src.width as f32, src.height as f32);
+        let radius = radius.clamp(0.0, w.min(h) / 2.0);
+        let (inner_x, inner_y) = (w / 2.0 - radius, h / 2.0 - radius);
+        for sy in 0..src.height as i32 {
+            let dy = y + sy;
+            if dy < 0 || dy >= self.height as i32 {
+                continue;
+            }
+            for sx in 0..src.width as i32 {
+                let dx = x + sx;
+                if dx < 0 || dx >= self.width as i32 {
+                    continue;
+                }
+                let qx = (sx as f32 + 0.5 - w / 2.0).abs() - inner_x;
+                let qy = (sy as f32 + 0.5 - h / 2.0).abs() - inner_y;
+                let distance = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+                let coverage = (0.5 - distance).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let s = src.pixels[(sy as u32 * src.width + sx as u32) as usize];
+                    let dst = &mut self.pixels[(dy as u32 * self.width + dx as u32) as usize];
+                    *dst = blend(*dst, s, (coverage * 255.0).round() as u32);
+                }
+            }
+        }
+    }
+
+    /// Strokes a rounded rectangle's outline, `width` pixels thick, just
+    /// inside the rectangle's edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        width: f32,
+        color: Color,
+    ) {
+        let radius = radius.clamp(0.0, w.min(h) / 2.0);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (inner_x, inner_y) = (w / 2.0 - radius, h / 2.0 - radius);
+        self.fill_shape(x, y, x + w, y + h, color, |px, py| {
+            let qx = (px - cx).abs() - inner_x;
+            let qy = (py - cy).abs() - inner_y;
+            let edge = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            (edge + width / 2.0).abs() - width / 2.0
+        });
+    }
+
     /// Strokes a circle's outline, `width` pixels thick, centred on `radius`.
     pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
         let reach = radius + width;
@@ -321,6 +374,34 @@ impl Bitmap {
         out.extend_from_slice(&[0; 24]);
         for pixel in &self.pixels {
             out.extend_from_slice(&pixel.to_le_bytes());
+        }
+        out
+    }
+
+    /// A smaller copy. Halves repeatedly with 2x2 averaging before the
+    /// final bilinear step, so large reductions stay smooth.
+    pub fn downscaled(&self, width: u32, height: u32) -> Bitmap {
+        let mut current = self.clone();
+        while current.width >= width.max(1) * 2 && current.height >= height.max(1) * 2 {
+            current = current.halved();
+        }
+        current.resized(width, height)
+    }
+
+    fn halved(&self) -> Bitmap {
+        let (width, height) = (self.width / 2, self.height / 2);
+        let mut out = Bitmap::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let at = |dx: u32, dy: u32| {
+                    self.pixels[((2 * y + dy) * self.width + 2 * x + dx) as usize]
+                };
+                out.pixels[(y * width + x) as usize] = mix(
+                    mix(at(0, 0), at(1, 0), 0.5),
+                    mix(at(0, 1), at(1, 1), 0.5),
+                    0.5,
+                );
+            }
         }
         out
     }
@@ -576,6 +657,35 @@ mod tests {
         b.fade_rows(None, Color::rgba(0, 0, 0, 255), 0, 3, 1.0, 0.0);
         assert_eq!(b.pixel(0, 0) & 0xFF, 0);
         assert!(b.pixel(0, 2) & 0xFF > 0x50);
+    }
+
+    #[test]
+    fn draw_rounded_cuts_the_corners() {
+        let mut src = Bitmap::new(20, 20);
+        src.fill_rounded_rect(0.0, 0.0, 20.0, 20.0, 0.0, WHITE);
+        let mut dst = Bitmap::new(20, 20);
+        dst.draw_rounded(&src, 0, 0, 8.0);
+        assert_eq!(dst.pixel(0, 0), 0);
+        assert_eq!(dst.pixel(10, 10), 0xFFFF_FFFF);
+        assert_eq!(dst.pixel(10, 0), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn rounded_outline_leaves_the_middle_empty() {
+        let mut b = Bitmap::new(20, 20);
+        b.stroke_rounded_rect(0.0, 0.0, 20.0, 20.0, 6.0, 1.0, WHITE);
+        assert_eq!(b.pixel(10, 10), 0);
+        assert_eq!(b.pixel(10, 0) >> 24, 0xFF);
+        assert_eq!(b.pixel(0, 0), 0);
+    }
+
+    #[test]
+    fn downscaled_keeps_solid_colours_and_size() {
+        let mut b = Bitmap::new(64, 64);
+        b.fill_rounded_rect(0.0, 0.0, 64.0, 64.0, 0.0, WHITE);
+        let small = b.downscaled(28, 28);
+        assert_eq!((small.width(), small.height()), (28, 28));
+        assert!(small.pixels().iter().all(|&p| p >> 24 >= 0xFE));
     }
 
     #[test]

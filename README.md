@@ -24,21 +24,27 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
 - Minimised windows are grouped under their app icon. Right-click the icon
   to restore a specific window. If all of the app's windows are minimised,
   clicking its icon restores the most recently active one.
-- The grid button on the left opens the app drawer. Right-click it to quit Andril.
+- The grid button on the left opens the Apps window. Right-click it to quit Andril.
 
 Kept apps are saved in `%APPDATA%\Andril\pins.txt`.
 
-## The app drawer
+## The Apps window
 
-Every installed app in one searchable grid, modelled on macOS 26's Apps view:
-a full-screen sheet over the blurred desktop picture, a search field on top,
-apps in alphabetical order.
+Every installed app, searchable, modelled on the Apps view of Spotlight in
+current macOS: a floating frosted panel in the upper middle of the screen,
+with a search field, category tabs along the top, and a More button that
+switches between a grid and a list.
 
-- Type to filter by name. Matches rank exact, then prefix, then word start,
-  then initials (`vsc` finds Visual Studio Code), then anywhere in the name.
-- Enter opens the highlighted app (the best match while searching). Arrow
-  keys, Page Up/Down, Home and End move the highlight.
-- Escape clears the search, then closes. Clicking empty space closes.
+- Type to search every app by name. Matches rank exact, then prefix, then
+  word start, then initials (`vsc` finds Visual Studio Code), then anywhere
+  in the name. Return opens the highlighted app (the best match while
+  searching); the arrow keys, Page Up/Down, Home and End move the highlight.
+- Click a category tab to see only those apps. Windows records no category
+  for desktop programs, so they are a best guess from each app's name and
+  target (`src/launcher/category.rs`); anything unrecognised is in Other.
+- **⋯** chooses Grid or List; the choice is kept in
+  `%APPDATA%\Andril\apps-view.txt`.
+- Escape clears the search, then closes. Clicking outside the panel closes.
 - Right-click an app: **Open**, **Keep in Dock**, **Show in Explorer**, or
   **Hide from Apps**. Hidden apps are listed in `%APPDATA%\Andril\hidden.txt`,
   one ID per line; delete a line to bring an app back.
@@ -52,9 +58,10 @@ they point at: programs, Store apps, shell folders and app links such as
 `steam://` stay; documents, web links, scripts, uninstallers and shortcuts
 whose program no longer exists are dropped (`src/launcher/catalog.rs`).
 
-The list, icons and blurred wallpaper are prepared on background threads at
-startup, so the first open is instant. The list is re-read in the background
-each time the drawer opens; nothing runs while it is closed.
+The list and icons are prepared on background threads at startup, so the
+first open is instant. The list is re-read in the background each time the
+window opens; nothing runs while it is closed. The frosted glass is a blurred
+copy of what is on screen behind the panel, taken as it opens.
 
 The same list and launcher are available from the command line:
 
@@ -62,7 +69,7 @@ The same list and launcher are available from the command line:
 cargo run -- catalog                 # name, app ID, target; tab-separated
 cargo run -- catalog visual studio
 cargo run -- launch-app Chrome
-cargo run -- preview-drawer out.bmp vis   # render a frame to an image
+cargo run -- preview-drawer out.bmp --tab=2 --list vis   # render a frame
 ```
 
 Logs are in `%LOCALAPPDATA%\Andril\andril.log` (the previous run's log is kept
@@ -93,11 +100,12 @@ app.rs         owns every component; routes events to them
 apps.rs        which windows are apps, how they group, clicks  (pure)
 shelf.rs       what the dock contains, in order                (pure)
 launcher/
-  mod.rs       app drawer controller: state, input, loading
+  mod.rs       Apps window controller: state, input, loading
   catalog.rs   which entries are apps; dock identities        (pure)
+  category.rs  the category tabs                              (pure)
   search.rs    ranking names against typed text               (pure)
-  layout.rs    drawer geometry, scrolling, arrow keys         (pure)
-  view.rs      drawing the drawer
+  layout.rs    panel geometry, scrolling, arrow keys          (pure)
+  view.rs      drawing the panel
 pins.rs        apps kept in the dock, saved to disk
 menu.rs        an app icon's right-click menu                  (pure)
 dock/
@@ -115,9 +123,8 @@ platform/      everything that talks to Windows
   process.rs   DPI/COM setup, single instance, process waits
   shell.rs     asking Explorer to do things (reveal a file, open Start)
   catalog.rs   the registered app list; launching an entry
-  drawer.rs    the app drawer window
+  drawer.rs    the Apps window; copying the screen behind it
   text.rs      text rendered to coverage masks via GDI
-  wallpaper.rs the desktop picture, decoded with WIC
   autostart.rs the sign-in registration (HKCU Run value)
 guardian.rs    restores the taskbar if the main process dies
 logging.rs     file logger
