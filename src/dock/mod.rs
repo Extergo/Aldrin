@@ -100,6 +100,14 @@ impl Dock {
         self.rebuild();
     }
 
+    /// Puts the dock back above other topmost windows, such as the app
+    /// drawer opening beneath it, if it is on screen.
+    pub fn raise(&self) {
+        if self.on_screen {
+            self.window.show();
+        }
+    }
+
     pub fn monitor(&self) -> Monitor {
         self.monitor
     }

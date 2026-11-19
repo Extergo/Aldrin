@@ -29,6 +29,26 @@ pub fn toggle_start_menu() {
     }
 }
 
+/// Opens an Explorer window on the folder containing `path`, with the file
+/// selected.
+pub fn reveal(path: &str) {
+    let arguments = HSTRING::from(format!("/select,\"{path}\""));
+    // SAFETY: both strings are null-terminated and outlive the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("explorer.exe"),
+            &arguments,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as usize <= 32 {
+        log::warn!("could not show {path} in Explorer");
+    }
+}
+
 /// Starts an app from the first of these shell names that works. They are
 /// the same names its icon is loaded from: an executable path, or
 /// `shell:AppsFolder\<AUMID>` for a packaged app.

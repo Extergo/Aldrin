@@ -4,6 +4,8 @@
 //! This is deliberately tiny. It exists so the dock's look is described in
 //! safe, testable Rust; the platform layer only uploads the finished bitmap.
 
+use crate::geometry::Rect;
+
 /// A premultiplied colour packed as `0xAARRGGBB` (BGRA byte order in memory,
 /// which is what a 32-bit Windows DIB expects).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,14 +114,20 @@ impl Bitmap {
     /// Composites `src` over this bitmap with its top-left at `(x, y)`,
     /// clipping whatever falls outside.
     pub fn draw(&mut self, src: &Bitmap, x: i32, y: i32) {
+        self.draw_clipped(src, x, y, self.bounds());
+    }
+
+    /// Like [`draw`](Self::draw), but only inside `clip`.
+    pub fn draw_clipped(&mut self, src: &Bitmap, x: i32, y: i32, clip: Rect) {
+        let clip = self.clip(clip);
         for sy in 0..src.height as i32 {
             let dy = y + sy;
-            if dy < 0 || dy >= self.height as i32 {
+            if dy < clip.top || dy >= clip.bottom {
                 continue;
             }
             for sx in 0..src.width as i32 {
                 let dx = x + sx;
-                if dx < 0 || dx >= self.width as i32 {
+                if dx < clip.left || dx >= clip.right {
                     continue;
                 }
                 let s = src.pixels[(sy as u32 * src.width + sx as u32) as usize];
@@ -128,6 +136,278 @@ impl Bitmap {
             }
         }
     }
+
+    /// Paints `color` through a coverage mask (rendered text) with the
+    /// mask's top-left at `(x, y)`, only inside `clip`.
+    pub fn draw_mask(&mut self, mask: &Mask, x: i32, y: i32, color: Color, clip: Rect) {
+        let clip = self.clip(clip);
+        for my in 0..mask.height as i32 {
+            let dy = y + my;
+            if dy < clip.top || dy >= clip.bottom {
+                continue;
+            }
+            for mx in 0..mask.width as i32 {
+                let dx = x + mx;
+                if dx < clip.left || dx >= clip.right {
+                    continue;
+                }
+                let coverage = mask.coverage[(my as u32 * mask.width + mx as u32) as usize];
+                if coverage != 0 {
+                    let dst = &mut self.pixels[(dy as u32 * self.width + dx as u32) as usize];
+                    *dst = blend(*dst, color.0, coverage as u32);
+                }
+            }
+        }
+    }
+
+    /// Strokes a circle's outline, `width` pixels thick, centred on `radius`.
+    pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, width: f32, color: Color) {
+        let reach = radius + width;
+        self.fill_shape(
+            cx - reach,
+            cy - reach,
+            cx + reach,
+            cy + reach,
+            color,
+            |x, y| ((x - cx).hypot(y - cy) - radius).abs() - width / 2.0,
+        );
+    }
+
+    /// Fills a line segment with round ends, `width` pixels thick.
+    pub fn fill_capsule(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Color) {
+        let r = width / 2.0;
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length_sq = (dx * dx + dy * dy).max(f32::EPSILON);
+        self.fill_shape(
+            from.0.min(to.0) - r,
+            from.1.min(to.1) - r,
+            from.0.max(to.0) + r,
+            from.1.max(to.1) + r,
+            color,
+            |x, y| {
+                let t = (((x - from.0) * dx + (y - from.1) * dy) / length_sq).clamp(0.0, 1.0);
+                (x - from.0 - t * dx).hypot(y - from.1 - t * dy) - r
+            },
+        );
+    }
+
+    /// Anti-aliased fill of any shape given as a signed distance function
+    /// (negative inside), over the bounding box `(x0, y0)..(x1, y1)`.
+    fn fill_shape(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        color: Color,
+        distance: impl Fn(f32, f32) -> f32,
+    ) {
+        let px0 = x0.floor().max(0.0) as u32;
+        let py0 = y0.floor().max(0.0) as u32;
+        let px1 = (x1.ceil().max(0.0) as u32).min(self.width);
+        let py1 = (y1.ceil().max(0.0) as u32).min(self.height);
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let coverage = (0.5 - distance(px as f32 + 0.5, py as f32 + 0.5)).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    let dst = &mut self.pixels[(py * self.width + px) as usize];
+                    *dst = blend(*dst, color.0, (coverage * 255.0).round() as u32);
+                }
+            }
+        }
+    }
+
+    /// Blends rows `top..bottom` towards `under` (same size as this bitmap,
+    /// or a plain colour if `None`), from `start` to `end` of the way there
+    /// down the band. Used to fade content into the backdrop at an edge.
+    pub fn fade_rows(
+        &mut self,
+        under: Option<&Bitmap>,
+        fallback: Color,
+        top: i32,
+        bottom: i32,
+        start: f32,
+        end: f32,
+    ) {
+        let under = under.filter(|b| b.width == self.width && b.height == self.height);
+        let (top, bottom) = (top.max(0), bottom.min(self.height as i32));
+        let span = (bottom - top).max(1) as f32;
+        for y in top..bottom {
+            let t = (y - top) as f32 / span;
+            let weight = (start + (end - start) * t).clamp(0.0, 1.0);
+            let row = y as usize * self.width as usize;
+            for x in 0..self.width as usize {
+                let target = under.map_or(fallback.0, |b| b.pixels[row + x]);
+                self.pixels[row + x] = mix(self.pixels[row + x], target, weight);
+            }
+        }
+    }
+
+    /// Overwrites this bitmap with `src`, which must be the same size.
+    pub fn copy_from(&mut self, src: &Bitmap) {
+        if src.width == self.width && src.height == self.height {
+            self.pixels.copy_from_slice(&src.pixels);
+        }
+    }
+
+    /// Blurs in place: three box-blur passes per axis, which together
+    /// approximate a Gaussian. Meant for small images (a wallpaper scaled
+    /// down) that are then enlarged.
+    pub fn blur(&mut self, radius: u32) {
+        let (width, height) = (self.width as usize, self.height as usize);
+        if radius == 0 || width == 0 || height == 0 {
+            return;
+        }
+        let mut scratch = vec![0u32; self.pixels.len()];
+        for _ in 0..3 {
+            box_blur(&self.pixels, &mut scratch, width, height, 1, width, radius);
+            box_blur(&scratch, &mut self.pixels, height, width, width, 1, radius);
+        }
+    }
+
+    /// Multiplies every channel by `factor` (0 = black, 1 = unchanged).
+    pub fn darken(&mut self, factor: f32) {
+        let keep = (factor.clamp(0.0, 1.0) * 256.0) as u32;
+        for p in &mut self.pixels {
+            let channel = |shift: u32| ((((*p >> shift) & 0xFF) * keep) >> 8) << shift;
+            *p = (*p & 0xFF00_0000) | channel(16) | channel(8) | channel(0);
+        }
+    }
+
+    /// A copy scaled to `width` x `height` with bilinear filtering.
+    pub fn resized(&self, width: u32, height: u32) -> Bitmap {
+        let mut out = Bitmap::new(width, height);
+        if self.width == 0 || self.height == 0 {
+            return out;
+        }
+        let sx = self.width as f32 / width.max(1) as f32;
+        let sy = self.height as f32 / height.max(1) as f32;
+        let max_x = self.width as f32 - 1.0;
+        let max_y = self.height as f32 - 1.0;
+        for y in 0..height {
+            let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, max_y);
+            let (y0, ty) = (fy as u32, fy.fract());
+            let y1 = (y0 + 1).min(self.height - 1);
+            for x in 0..width {
+                let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, max_x);
+                let (x0, tx) = (fx as u32, fx.fract());
+                let x1 = (x0 + 1).min(self.width - 1);
+                let at = |x: u32, y: u32| self.pixels[(y * self.width + x) as usize];
+                out.pixels[(y * width + x) as usize] = mix(
+                    mix(at(x0, y0), at(x1, y0), tx),
+                    mix(at(x0, y1), at(x1, y1), tx),
+                    ty,
+                );
+            }
+        }
+        out
+    }
+
+    /// The bitmap as a 32-bit Windows BMP file, for development previews.
+    pub fn to_bmp(&self) -> Vec<u8> {
+        const HEADERS: u32 = 14 + 40;
+        let size = HEADERS + self.pixels.len() as u32 * 4;
+        let mut out = Vec::with_capacity(size as usize);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&HEADERS.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(self.width as i32).to_le_bytes());
+        // Negative height: rows stored top-down.
+        out.extend_from_slice(&(-(self.height as i32)).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&[0; 24]);
+        for pixel in &self.pixels {
+            out.extend_from_slice(&pixel.to_le_bytes());
+        }
+        out
+    }
+
+    fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.width as i32, self.height as i32)
+    }
+
+    fn clip(&self, clip: Rect) -> Rect {
+        Rect::new(
+            clip.left.max(0),
+            clip.top.max(0),
+            clip.right.min(self.width as i32),
+            clip.bottom.min(self.height as i32),
+        )
+    }
+}
+
+/// Coverage values (0 = none, 255 = full) for a shape such as rendered text.
+#[derive(Clone, Debug, Default)]
+pub struct Mask {
+    width: u32,
+    height: u32,
+    coverage: Vec<u8>,
+}
+
+impl Mask {
+    pub fn new(width: u32, height: u32, coverage: Vec<u8>) -> Option<Self> {
+        (coverage.len() == width as usize * height as usize).then_some(Self {
+            width,
+            height,
+            coverage,
+        })
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+}
+
+/// One box-blur pass over `count` lines of `length` pixels. `step` is the
+/// distance between neighbouring pixels in a line and `stride` between
+/// lines, so the same code blurs rows and columns.
+fn box_blur(
+    src: &[u32],
+    dst: &mut [u32],
+    count: usize,
+    length: usize,
+    stride: usize,
+    step: usize,
+    radius: u32,
+) {
+    let r = radius as i64;
+    let window = (2 * r + 1) as u32;
+    for line in 0..count {
+        let base = line * stride;
+        let at = |i: i64| src[base + i.clamp(0, length as i64 - 1) as usize * step];
+        let mut sums = [0u32; 4];
+        for i in -r..=r {
+            add(&mut sums, at(i), 1);
+        }
+        for i in 0..length as i64 {
+            dst[base + i as usize * step] = sums
+                .iter()
+                .enumerate()
+                .fold(0, |p, (k, &s)| p | ((s / window).min(255) << (24 - 8 * k)));
+            add(&mut sums, at(i + r + 1), 1);
+            add(&mut sums, at(i - r), -1);
+        }
+    }
+}
+
+fn add(sums: &mut [u32; 4], pixel: u32, sign: i32) {
+    for (k, sum) in sums.iter_mut().enumerate() {
+        let channel = (pixel >> (24 - 8 * k)) & 0xFF;
+        *sum = (*sum as i32 + sign * channel as i32) as u32;
+    }
+}
+
+/// Linear interpolation of two premultiplied pixels.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let weight = (t * 256.0) as u32;
+    let channel = |shift: u32| {
+        let (ca, cb) = ((a >> shift) & 0xFF, (b >> shift) & 0xFF);
+        ((ca * (256 - weight) + cb * weight) >> 8) << shift
+    };
+    channel(24) | channel(16) | channel(8) | channel(0)
 }
 
 /// Source-over for premultiplied pixels, with `coverage` in `0..=255`.
@@ -223,6 +503,87 @@ mod tests {
     fn straight_alpha_is_premultiplied() {
         let b = Bitmap::from_pixels(1, 1, vec![0x80FF_FFFF]).unwrap();
         assert_eq!(b.pixel(0, 0), 0x8080_8080);
+    }
+
+    #[test]
+    fn draw_clipped_stays_inside_the_clip() {
+        let mut dst = Bitmap::new(4, 4);
+        let mut src = Bitmap::new(4, 4);
+        src.fill_rounded_rect(0.0, 0.0, 4.0, 4.0, 0.0, WHITE);
+        dst.draw_clipped(&src, 0, 0, Rect::new(0, 2, 4, 4));
+        assert_eq!(dst.pixel(1, 1), 0);
+        assert_eq!(dst.pixel(1, 2), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn masks_paint_by_coverage() {
+        let mask = Mask::new(2, 1, vec![255, 0]).unwrap();
+        let mut b = Bitmap::new(2, 1);
+        b.draw_mask(&mask, 0, 0, WHITE, Rect::new(0, 0, 2, 1));
+        assert_eq!(b.pixel(0, 0), 0xFFFF_FFFF);
+        assert_eq!(b.pixel(1, 0), 0);
+        assert!(Mask::new(2, 2, vec![0; 3]).is_none());
+    }
+
+    #[test]
+    fn blur_spreads_but_preserves_flat_areas() {
+        let mut flat = Bitmap::new(8, 8);
+        flat.fill_rounded_rect(0.0, 0.0, 8.0, 8.0, 0.0, WHITE);
+        flat.blur(2);
+        assert!(flat.pixels().iter().all(|&p| p == 0xFFFF_FFFF));
+
+        let mut dot = Bitmap::new(9, 9);
+        dot.pixels[4 * 9 + 4] = 0xFFFF_FFFF;
+        dot.blur(1);
+        assert!(dot.pixel(4, 4) < 0xFFFF_FFFF);
+        assert!(dot.pixel(3, 4) > 0);
+    }
+
+    #[test]
+    fn resize_keeps_solid_colours() {
+        let mut b = Bitmap::new(2, 2);
+        b.fill_rounded_rect(0.0, 0.0, 2.0, 2.0, 0.0, WHITE);
+        let big = b.resized(7, 5);
+        assert_eq!((big.width(), big.height()), (7, 5));
+        assert!(big.pixels().iter().all(|&p| p == 0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn darken_scales_colour_not_alpha() {
+        let mut b = Bitmap::new(1, 1);
+        b.fill_rounded_rect(0.0, 0.0, 1.0, 1.0, 0.0, WHITE);
+        b.darken(0.5);
+        assert_eq!(b.pixel(0, 0) >> 24, 0xFF);
+        assert!((0x7E..=0x80).contains(&(b.pixel(0, 0) & 0xFF)));
+    }
+
+    #[test]
+    fn shapes_cover_their_centres() {
+        let mut b = Bitmap::new(20, 20);
+        b.stroke_circle(10.0, 10.0, 6.0, 2.0, WHITE);
+        assert_eq!(b.pixel(10, 10), 0);
+        assert!(b.pixel(16, 10) >> 24 > 0xF0);
+        let mut c = Bitmap::new(20, 20);
+        c.fill_capsule((2.0, 10.0), (18.0, 10.0), 4.0, WHITE);
+        assert_eq!(c.pixel(10, 10), 0xFFFF_FFFF);
+        assert_eq!(c.pixel(10, 2), 0);
+    }
+
+    #[test]
+    fn fade_rows_blends_towards_the_backdrop() {
+        let mut b = Bitmap::new(1, 3);
+        b.fill_rounded_rect(0.0, 0.0, 1.0, 3.0, 0.0, WHITE);
+        b.fade_rows(None, Color::rgba(0, 0, 0, 255), 0, 3, 1.0, 0.0);
+        assert_eq!(b.pixel(0, 0) & 0xFF, 0);
+        assert!(b.pixel(0, 2) & 0xFF > 0x50);
+    }
+
+    #[test]
+    fn bmp_has_header_and_pixels() {
+        let bmp = Bitmap::new(3, 2).to_bmp();
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(bmp.len(), 54 + 3 * 2 * 4);
+        assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), -2);
     }
 
     #[test]

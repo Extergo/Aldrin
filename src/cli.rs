@@ -6,6 +6,12 @@ Usage: andril [COMMAND]
   (none)    Replace the taskbar with the dock
   quit      Stop the running instance and bring the taskbar back
   restore   Bring the taskbar back, whatever state things are in
+  catalog [QUERY]
+            List registered apps, optionally filtering their names
+  launch-app APP_ID
+            Open an exact app ID returned by catalog
+  preview-drawer FILE.bmp [QUERY]
+            Render the app drawer to an image (development aid)
   autostart on|off
             Start Andril automatically at sign-in, or stop doing so
 ";
@@ -15,6 +21,12 @@ pub enum Command {
     Run,
     Quit,
     Restore,
+    Catalog(String),
+    LaunchApp(String),
+    PreviewDrawer {
+        path: String,
+        query: String,
+    },
     Autostart(bool),
     /// Internal: see `guardian.rs`.
     Guardian {
@@ -30,6 +42,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         [] => Ok(Command::Run),
         ["quit"] => Ok(Command::Quit),
         ["restore"] => Ok(Command::Restore),
+        ["catalog", query @ ..] => Ok(Command::Catalog(query.join(" "))),
+        ["launch-app", app_id] => Ok(Command::LaunchApp((*app_id).into())),
+        ["preview-drawer", path, query @ ..] => Ok(Command::PreviewDrawer {
+            path: (*path).into(),
+            query: query.join(" "),
+        }),
         ["autostart", "on"] => Ok(Command::Autostart(true)),
         ["autostart", "off"] => Ok(Command::Autostart(false)),
         ["guardian", process_id, auto_hide @ ("0" | "1")] => process_id
@@ -60,6 +78,29 @@ mod tests {
     fn simple_commands() {
         assert_eq!(parse_str(&["quit"]), Ok(Command::Quit));
         assert_eq!(parse_str(&["restore"]), Ok(Command::Restore));
+    }
+
+    #[test]
+    fn catalog_queries_and_launch_targets_preserve_arguments() {
+        assert_eq!(parse_str(&["catalog"]), Ok(Command::Catalog(String::new())));
+        assert_eq!(
+            parse_str(&["catalog", "visual", "studio"]),
+            Ok(Command::Catalog("visual studio".into()))
+        );
+        assert_eq!(
+            parse_str(&["launch-app", "andril:this-pc"]),
+            Ok(Command::LaunchApp("andril:this-pc".into()))
+        );
+        assert!(parse_str(&["launch-app"]).is_err());
+        assert_eq!(
+            parse_str(&["preview-drawer", "out.bmp", "visual", "studio"]),
+            Ok(Command::PreviewDrawer {
+                path: "out.bmp".into(),
+                query: "visual studio".into()
+            })
+        );
+        assert!(parse_str(&["preview-drawer"]).is_err());
+        assert!(parse_str(&["launch-app", "one", "two"]).is_err());
     }
 
     #[test]

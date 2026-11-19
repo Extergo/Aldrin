@@ -11,6 +11,8 @@
 //!   things go are decided in `apps` and `dock`.
 
 pub mod autostart;
+pub mod catalog;
+pub mod drawer;
 pub mod icon;
 pub mod monitor;
 pub mod overview;
@@ -18,7 +20,9 @@ mod popup;
 pub mod process;
 pub mod shell;
 pub mod taskbar;
+pub mod text;
 pub mod toplevel;
+pub mod wallpaper;
 pub mod window;
 
 use windows::Win32::Foundation::{HWND, RECT};

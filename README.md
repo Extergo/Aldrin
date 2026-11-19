@@ -24,9 +24,46 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
 - Minimised windows are grouped under their app icon. Right-click the icon
   to restore a specific window. If all of the app's windows are minimised,
   clicking its icon restores the most recently active one.
-- The grid button on the left opens Start. Right-click it to quit Andril.
+- The grid button on the left opens the app drawer. Right-click it to quit Andril.
 
 Kept apps are saved in `%APPDATA%\Andril\pins.txt`.
+
+## The app drawer
+
+Every installed app in one searchable grid, modelled on macOS 26's Apps view:
+a full-screen sheet over the blurred desktop picture, a search field on top,
+apps in alphabetical order.
+
+- Type to filter by name. Matches rank exact, then prefix, then word start,
+  then initials (`vsc` finds Visual Studio Code), then anywhere in the name.
+- Enter opens the highlighted app (the best match while searching). Arrow
+  keys, Page Up/Down, Home and End move the highlight.
+- Escape clears the search, then closes. Clicking empty space closes.
+- Right-click an app: **Open**, **Keep in Dock**, **Show in Explorer**, or
+  **Hide from Apps**. Hidden apps are listed in `%APPDATA%\Andril\hidden.txt`,
+  one ID per line; delete a line to bring an app back.
+- Files are not searched. This PC opens Explorer for that.
+
+Where the list comes from: `shell:AppsFolder`, the public view of the same
+merged catalog Start uses (packaged apps plus both Start Menu `Programs`
+folders, de-duplicated by AppUserModelID). One enumeration gives the whole
+list, with no registry scan and no search index. Entries are kept by what
+they point at: programs, Store apps, shell folders and app links such as
+`steam://` stay; documents, web links, scripts, uninstallers and shortcuts
+whose program no longer exists are dropped (`src/launcher/catalog.rs`).
+
+The list, icons and blurred wallpaper are prepared on background threads at
+startup, so the first open is instant. The list is re-read in the background
+each time the drawer opens; nothing runs while it is closed.
+
+The same list and launcher are available from the command line:
+
+```powershell
+cargo run -- catalog                 # name, app ID, target; tab-separated
+cargo run -- catalog visual studio
+cargo run -- launch-app Chrome
+cargo run -- preview-drawer out.bmp vis   # render a frame to an image
+```
 
 Logs are in `%LOCALAPPDATA%\Andril\andril.log` (the previous run's log is kept
 next to it as `andril.previous.log`).
@@ -55,13 +92,19 @@ main.rs        entry point, command dispatch, panic hook
 app.rs         owns every component; routes events to them
 apps.rs        which windows are apps, how they group, clicks  (pure)
 shelf.rs       what the dock contains, in order                (pure)
+launcher/
+  mod.rs       app drawer controller: state, input, loading
+  catalog.rs   which entries are apps; dock identities        (pure)
+  search.rs    ranking names against typed text               (pure)
+  layout.rs    drawer geometry, scrolling, arrow keys         (pure)
+  view.rs      drawing the drawer
 pins.rs        apps kept in the dock, saved to disk
 menu.rs        an app icon's right-click menu                  (pure)
 dock/
   mod.rs       dock controller: window, painting, icon cache
   autohide.rs  when the dock is on screen                      (pure)
   layout.rs    where the dock and its icons go                 (pure)
-render.rs      CPU canvas: premultiplied bitmap + primitives   (pure)
+render.rs      CPU canvas: premultiplied bitmap, shapes, blur  (pure)
 geometry.rs    Point / Size / Rect                             (pure)
 platform/      everything that talks to Windows
   window.rs    the dock window, the message loop, `Event`
@@ -70,7 +113,11 @@ platform/      everything that talks to Windows
   icon.rs      app icons via the shell
   monitor.rs   display bounds and scale
   process.rs   DPI/COM setup, single instance, process waits
-  shell.rs     asking Explorer to do things (open Start)
+  shell.rs     asking Explorer to do things (reveal a file, open Start)
+  catalog.rs   the registered app list; launching an entry
+  drawer.rs    the app drawer window
+  text.rs      text rendered to coverage masks via GDI
+  wallpaper.rs the desktop picture, decoded with WIC
   autostart.rs the sign-in registration (HKCU Run value)
 guardian.rs    restores the taskbar if the main process dies
 logging.rs     file logger

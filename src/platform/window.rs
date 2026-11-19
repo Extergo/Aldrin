@@ -41,6 +41,7 @@ use crate::render::Bitmap;
 
 const CLASS_NAME: PCWSTR = w!("AndrilDock");
 const OVERVIEW_SELECTED: u32 = WM_APP + 1;
+const BACKGROUND_DONE: u32 = WM_APP + 2;
 
 /// HID usage for a mouse: generic desktop page, mouse usage.
 const HID_PAGE_GENERIC: u16 = 0x01;
@@ -75,6 +76,30 @@ pub enum Event {
     TaskbarCreated,
     /// The user is signing out or shutting down.
     SessionEnding,
+    /// Input to, or a paint request from, the app drawer window.
+    Drawer(super::drawer::Input),
+    /// A background thread finished some work and left its result in a
+    /// channel; see [`Notifier`].
+    Background,
+}
+
+/// Lets another thread wake the UI thread with [`Event::Background`].
+#[derive(Clone, Copy)]
+pub struct Notifier(isize);
+
+impl Notifier {
+    pub fn notify(self) {
+        // SAFETY: posts a message with no pointers in it. A stale handle
+        // (the program is exiting) makes the call fail harmlessly.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(self.0 as *mut core::ffi::c_void)),
+                BACKGROUND_DONE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    }
 }
 
 /// One row of a popup menu.
@@ -125,6 +150,11 @@ impl Window {
                 LPARAM(window.raw()),
             )
         };
+    }
+
+    /// A handle other threads can use to wake this one.
+    pub fn notifier(&self) -> Notifier {
+        Notifier(self.0.0 as isize)
     }
 
     /// Replaces the window's contents and puts its top-left at `origin`.
@@ -417,7 +447,7 @@ fn create_window() -> Result<Window> {
     }
 }
 
-fn dispatch(event: Event) {
+pub(super) fn dispatch(event: Event) {
     HANDLER.with(|handler| match handler.try_borrow_mut() {
         Ok(mut handler) => {
             if let Some(handler) = handler.as_mut() {
@@ -474,6 +504,7 @@ fn translate(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         WM_LBUTTONUP => Some(Event::Click(client_point(lparam))),
         WM_RBUTTONUP => Some(Event::ContextMenu(client_point(lparam))),
         OVERVIEW_SELECTED => Some(Event::OverviewSelected(WindowId::from_raw(lparam.0))),
+        BACKGROUND_DONE => Some(Event::Background),
         WM_DISPLAYCHANGE | WM_DPICHANGED => Some(Event::DisplayChanged),
         WM_ENDSESSION if wparam.0 != 0 => Some(Event::SessionEnding),
         _ if message == SHELL_HOOK_MESSAGE.load(Ordering::Relaxed) => Some(Event::WindowsChanged),

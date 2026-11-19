@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::apps::{self, AppIdentity, AppList, ClickAction, WindowId};
 use crate::dock::{self, Dock};
 use crate::guardian;
+use crate::launcher::{self, Launcher, Request};
 use crate::menu::{AppMenu, AppState, AppWindow, Command};
 use crate::pins::Pins;
 use crate::platform::taskbar::Suppressor;
@@ -22,6 +23,11 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
 
 const MENU_QUIT: u32 = 1;
 
+const DRAWER_OPEN: u32 = 1;
+const DRAWER_KEEP: u32 = 2;
+const DRAWER_REVEAL: u32 = 3;
+const DRAWER_HIDE: u32 = 4;
+
 pub struct App {
     window: Window,
     suppressor: Suppressor,
@@ -30,6 +36,7 @@ pub struct App {
     /// What the dock is currently showing, in order.
     items: Vec<Item>,
     dock: Dock,
+    launcher: Launcher,
 }
 
 impl App {
@@ -44,6 +51,7 @@ impl App {
             pins: Pins::load(),
             items: Vec::new(),
             dock: Dock::new(window, monitor::primary()),
+            launcher: Launcher::new(window, monitor::primary()),
         };
         app.refresh();
         window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
@@ -75,7 +83,13 @@ impl App {
 
     fn click(&mut self, index: usize) {
         match self.items.get(index).cloned() {
-            Some(Item::Launcher) => shell::toggle_start_menu(),
+            Some(Item::Launcher) if !self.launcher.is_available() => shell::toggle_start_menu(),
+            Some(Item::Launcher) => {
+                if self.launcher.toggle() {
+                    // The drawer opens beneath the dock, as on macOS.
+                    self.dock.raise();
+                }
+            }
             Some(Item::App { identity, .. }) => self.click_app(&identity),
             None => {}
         }
@@ -166,6 +180,57 @@ impl App {
         }
     }
 
+    /// The right-click menu for an app in the drawer.
+    fn drawer_menu(&mut self, request: Request) {
+        let Request::Menu { entry, identity } = request;
+        let mut entries = vec![
+            MenuEntry::Item {
+                id: DRAWER_OPEN,
+                label: "Open".into(),
+                checked: false,
+            },
+            MenuEntry::Separator,
+            MenuEntry::Item {
+                id: DRAWER_KEEP,
+                label: "Keep in Dock".into(),
+                checked: self.pins.contains(&identity.key),
+            },
+        ];
+        let file = std::path::Path::new(&entry.target).is_absolute();
+        if file {
+            entries.push(MenuEntry::Item {
+                id: DRAWER_REVEAL,
+                label: "Show in Explorer".into(),
+                checked: false,
+            });
+        }
+        entries.extend([
+            MenuEntry::Separator,
+            MenuEntry::Item {
+                id: DRAWER_HIDE,
+                label: "Hide from Apps".into(),
+                checked: false,
+            },
+        ]);
+        let choice = self.window.popup_menu(&entries);
+        log::info!("drawer menu on {}: {choice:?}", entry.id);
+        match choice {
+            Some(DRAWER_OPEN) => return self.launcher.launch(entry),
+            Some(DRAWER_KEEP) => {
+                self.pins.toggle(&identity);
+                self.refresh_dock();
+            }
+            Some(DRAWER_REVEAL) => {
+                self.launcher.close();
+                shell::reveal(&entry.target);
+                return;
+            }
+            Some(DRAWER_HIDE) => self.launcher.hide(&entry),
+            _ => {}
+        }
+        self.launcher.refocus();
+    }
+
     /// The menu for the dock itself.
     fn dock_menu(&mut self) {
         let entries = [MenuEntry::Item {
@@ -194,6 +259,9 @@ impl Handler for App {
                     });
             }
             Event::Timer(dock::ANIMATION_TIMER) => self.dock.on_tick(Instant::now()),
+            Event::Timer(id @ (launcher::ANIMATION_TIMER | launcher::CARET_TIMER)) => {
+                self.launcher.on_timer(id, Instant::now());
+            }
             Event::Timer(RECONCILE_TIMER) => {
                 self.suppressor.enforce();
                 self.refresh();
@@ -207,8 +275,15 @@ impl Handler for App {
             }
             Event::ContextMenu(point) => self.context_menu(self.dock.item_at(point)),
             Event::OverviewSelected(window) => self.show_window(window),
+            Event::Drawer(input) => {
+                if let Some(request) = self.launcher.on_input(input) {
+                    self.drawer_menu(request);
+                }
+            }
+            Event::Background => self.launcher.on_background(),
             Event::DisplayChanged => {
                 self.dock.set_monitor(monitor::primary());
+                self.launcher.set_monitor(monitor::primary());
                 self.suppressor.enforce();
             }
             Event::TaskbarCreated => self.suppressor.enforce(),

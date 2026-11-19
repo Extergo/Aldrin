@@ -12,6 +12,7 @@ mod cli;
 mod dock;
 mod geometry;
 mod guardian;
+mod launcher;
 mod logging;
 mod menu;
 mod pins;
@@ -29,6 +30,9 @@ use platform::{taskbar, window};
 fn main() -> ExitCode {
     match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run) => run(),
+        Ok(Command::Catalog(query)) => catalog_command(&query),
+        Ok(Command::LaunchApp(target)) => launch_catalog_entry(&target),
+        Ok(Command::PreviewDrawer { path, query }) => preview_drawer(&path, &query),
         Ok(Command::Quit) => {
             window::close_running_instance();
             ExitCode::SUCCESS
@@ -59,6 +63,71 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("{message}\n\n{}", cli::USAGE);
             ExitCode::from(2)
+        }
+    }
+}
+
+fn catalog_command(query: &str) -> ExitCode {
+    use std::io::Write;
+    let entries = match launcher::installed_apps() {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("could not load app catalog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let query = query.to_lowercase();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let mut output = std::io::stdout().lock();
+    for entry in entries {
+        let name = entry.name.to_lowercase();
+        if terms.iter().all(|term| name.contains(term)) {
+            let name = entry.name.replace(['\t', '\r', '\n'], " ");
+            if let Err(error) = writeln!(output, "{name}\t{}\t{}", entry.id, entry.target) {
+                return if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn preview_drawer(path: &str, query: &str) -> ExitCode {
+    platform::process::init();
+    let selected = (!query.is_empty()).then_some(0);
+    let result = launcher::preview(query, selected)
+        .map_err(|error| error.to_string())
+        .and_then(|frame| std::fs::write(path, frame.to_bmp()).map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("could not render the drawer: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn launch_catalog_entry(app_id: &str) -> ExitCode {
+    let result = platform::catalog::load().and_then(|entries| {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == app_id)
+            .ok_or_else(|| {
+                windows::core::Error::new(
+                    windows::core::HRESULT(0x80070057u32 as i32),
+                    "App ID is absent from the app catalog",
+                )
+            })?;
+        platform::catalog::launch(entry)
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("could not launch app: {error}");
+            ExitCode::FAILURE
         }
     }
 }

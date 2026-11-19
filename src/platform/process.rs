@@ -26,6 +26,26 @@ pub fn init() {
     }
 }
 
+/// COM, initialised on the current thread for as long as this lives. For
+/// worker threads; the UI thread is set up once by [`init`].
+pub struct Apartment(());
+
+impl Apartment {
+    pub fn enter() -> windows::core::Result<Self> {
+        // SAFETY: initialises COM on this thread. Every success, including
+        // S_FALSE for an already-initialised thread, is balanced on drop.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        Ok(Self(()))
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: balances this thread's successful initialisation.
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
 /// Proof that this is the only running Andril in the session.
 pub struct SingleInstance(HANDLE);
 
