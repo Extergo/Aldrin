@@ -14,6 +14,7 @@ pub mod autostart;
 pub mod catalog;
 pub mod drawer;
 pub mod icon;
+pub mod keyboard;
 pub mod monitor;
 pub mod overview;
 mod popup;

@@ -37,11 +37,15 @@ use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use crate::apps::WindowId;
 use crate::geometry::Point;
+use crate::hotkeys::Hotkey;
 use crate::render::Bitmap;
 
 const CLASS_NAME: PCWSTR = w!("AndrilDock");
 const OVERVIEW_SELECTED: u32 = WM_APP + 1;
 const BACKGROUND_DONE: u32 = WM_APP + 2;
+/// Posted by the keyboard hook; wParam 0 is [`Hotkey::Apps`], 1 is
+/// [`Hotkey::Search`].
+pub(super) const HOTKEY_PRESSED: u32 = WM_APP + 3;
 
 /// HID usage for a mouse: generic desktop page, mouse usage.
 const HID_PAGE_GENERIC: u16 = 0x01;
@@ -81,6 +85,8 @@ pub enum Event {
     /// A background thread finished some work and left its result in a
     /// channel; see [`Notifier`].
     Background,
+    /// The user pressed one of Andril's system-wide shortcuts.
+    Hotkey(Hotkey),
 }
 
 /// Lets another thread wake the UI thread with [`Event::Background`].
@@ -150,6 +156,10 @@ impl Window {
                 LPARAM(window.raw()),
             )
         };
+    }
+
+    pub(super) fn raw(&self) -> isize {
+        self.0.0 as isize
     }
 
     /// A handle other threads can use to wake this one.
@@ -514,6 +524,11 @@ fn translate(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         WM_RBUTTONUP => Some(Event::ContextMenu(client_point(lparam))),
         OVERVIEW_SELECTED => Some(Event::OverviewSelected(WindowId::from_raw(lparam.0))),
         BACKGROUND_DONE => Some(Event::Background),
+        HOTKEY_PRESSED => Some(Event::Hotkey(if wparam.0 == 0 {
+            Hotkey::Apps
+        } else {
+            Hotkey::Search
+        })),
         WM_DISPLAYCHANGE | WM_DPICHANGED => Some(Event::DisplayChanged),
         WM_ENDSESSION if wparam.0 != 0 => Some(Event::SessionEnding),
         _ if message == SHELL_HOOK_MESSAGE.load(Ordering::Relaxed) => Some(Event::WindowsChanged),

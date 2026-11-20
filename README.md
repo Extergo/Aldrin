@@ -35,6 +35,11 @@ current macOS: a floating frosted panel in the upper middle of the screen,
 with a search field, category tabs along the top, and a More button that
 switches between a grid and a list.
 
+- Open it with the grid button, by pressing and releasing the **Windows
+  key** on its own, or with **Win+Space** (like ⌘-Space). Either again closes
+  it. Windows shortcuts such as Win+E and Win+Shift+S still work, and
+  Ctrl+Esc still opens Start. Win+Space no longer switches keyboard layouts;
+  Alt+Shift still does.
 - Type to search every app by name. Matches rank exact, then prefix, then
   word start, then initials (`vsc` finds Visual Studio Code), then anywhere
   in the name. Return opens the highlighted app (the best match while
@@ -78,9 +83,11 @@ next to it as `andril.previous.log`).
 ## How the taskbar is replaced
 
 Explorer keeps running; it still owns the desktop, Start and the Win-key
-shortcuts. Andril does two reversible things to its taskbar: switches it to
+shortcuts, except the Windows key on its own and Win+Space, which a
+keyboard hook (`src/platform/keyboard.rs`) turns into Andril's shortcuts.
+Andril does two reversible things to its taskbar: switches it to
 auto-hide so it reserves no screen space, and hides its windows, re-hiding
-them the moment Explorer shows them again. Nothing is patched or injected,
+them the moment Explorer shows them again. Nothing is patched or injected into Explorer,
 and the taskbar's registry settings are never touched. See `src/platform/taskbar.rs`.
 
 The taskbar comes back on every exit path:
@@ -99,6 +106,7 @@ main.rs        entry point, command dispatch, panic hook
 app.rs         owns every component; routes events to them
 apps.rs        which windows are apps, how they group, clicks  (pure)
 shelf.rs       what the dock contains, in order                (pure)
+hotkeys.rs     the Windows-key shortcuts                      (pure)
 launcher/
   mod.rs       Apps window controller: state, input, loading
   catalog.rs   which entries are apps; dock identities        (pure)
@@ -124,6 +132,7 @@ platform/      everything that talks to Windows
   shell.rs     asking Explorer to do things (reveal a file, open Start)
   catalog.rs   the registered app list; launching an entry
   drawer.rs    the Apps window; copying the screen behind it
+  keyboard.rs  the keyboard hook behind the shortcuts
   text.rs      text rendered to coverage masks via GDI
   autostart.rs the sign-in registration (HKCU Run value)
 guardian.rs    restores the taskbar if the main process dies

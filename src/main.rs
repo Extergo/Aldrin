@@ -12,6 +12,7 @@ mod cli;
 mod dock;
 mod geometry;
 mod guardian;
+mod hotkeys;
 mod launcher;
 mod logging;
 mod menu;

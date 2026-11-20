@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use crate::apps::{self, AppIdentity, AppList, ClickAction, WindowId};
 use crate::dock::{self, Dock};
 use crate::guardian;
+use crate::hotkeys::Hotkey;
 use crate::launcher::{self, Launcher, Request};
 use crate::menu::{AppMenu, AppState, AppWindow, Command};
 use crate::pins::Pins;
 use crate::platform::taskbar::Suppressor;
 use crate::platform::window::{Event, Handler, MenuEntry, Window};
-use crate::platform::{monitor, overview, shell, toplevel};
+use crate::platform::{keyboard, monitor, overview, shell, toplevel};
 use crate::shelf::{self, Item};
 
 /// A slow heartbeat that re-asserts everything the event-driven paths are
@@ -55,6 +56,7 @@ impl App {
         };
         app.refresh();
         window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
+        keyboard::start(window);
         app
     }
 
@@ -180,6 +182,18 @@ impl App {
         }
     }
 
+    /// The Windows key alone, or Win+Space: open or close the Apps window,
+    /// as ⌘-Space does with Spotlight. Without the window, fall back to
+    /// Start so the key still does something.
+    fn hotkey(&mut self, hotkey: Hotkey) {
+        log::info!("shortcut: {hotkey:?}");
+        if !self.launcher.is_available() {
+            shell::toggle_start_menu();
+        } else if self.launcher.toggle() {
+            self.dock.raise();
+        }
+    }
+
     /// The right-click menu for an app in the drawer.
     fn drawer_menu(&mut self, request: Request) {
         let Request::Menu { entry, identity } = request;
@@ -281,6 +295,7 @@ impl Handler for App {
                 }
             }
             Event::Background => self.launcher.on_background(),
+            Event::Hotkey(hotkey) => self.hotkey(hotkey),
             Event::DisplayChanged => {
                 self.dock.set_monitor(monitor::primary());
                 self.launcher.set_monitor(monitor::primary());

@@ -117,6 +117,13 @@ impl Drawer {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
+        }
+        // Opened from a shortcut, the user's key press went to another
+        // program. Windows lets the process that sent the latest input take
+        // the foreground, so send a meaningless key first.
+        super::keyboard::send_mask();
+        // SAFETY: activates our own window.
+        unsafe {
             let _ = SetForegroundWindow(self.0);
         }
     }
