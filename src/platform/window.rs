@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MSGF_MENU, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, ULW_ALPHA,
-    UpdateLayeredWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    ShowWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_DRAWITEM, WM_ENDSESSION, WM_ENTERIDLE, WM_INPUT, WM_LBUTTONUP, WM_MEASUREITEM, WM_RBUTTONUP,
     WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
@@ -327,12 +327,21 @@ pub fn run<H: Handler + 'static>(build: impl FnOnce(Window) -> H) -> Result<()> 
     // SAFETY: `message` is a valid MSG for both calls. GetMessageW returns 0
     // on WM_QUIT and -1 on error; either ends the loop.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        // SAFETY: as above.
-        unsafe { DispatchMessageW(&message) };
+        deliver(&message);
     }
 
     drop(HANDLER.take());
     Ok(())
+}
+
+/// Hands one message to its window. Key presses are translated first, which
+/// is what turns them into the `WM_CHAR` messages typing depends on.
+fn deliver(message: &MSG) {
+    // SAFETY: `message` was just filled in by GetMessage or PeekMessage.
+    unsafe {
+        let _ = TranslateMessage(message);
+        DispatchMessageW(message);
+    }
 }
 
 /// Asks an already-running Andril to exit and waits for it to do so. Returns
@@ -549,4 +558,82 @@ fn pointer_moved(lparam: LPARAM) -> Option<Event> {
         dy: mouse.lLastY,
         relative: mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+        RegisterClassW, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN, WNDCLASSW, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::deliver;
+
+    thread_local! {
+        static TYPED: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    unsafe extern "system" fn record(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_CHAR
+            && let Some(c) = char::from_u32(wparam.0 as u32)
+        {
+            TYPED.with(|typed| typed.borrow_mut().push(c));
+        }
+        // SAFETY: forwards the arguments unchanged.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    /// Key presses must arrive as characters, or nothing can be typed.
+    #[test]
+    fn the_message_loop_turns_key_presses_into_characters() {
+        // SAFETY: registers a test-only class, creates a hidden window on
+        // this thread, posts key presses to it, pumps them through the same
+        // `deliver` the program uses, and destroys the window.
+        unsafe {
+            let instance = GetModuleHandleW(None).unwrap().into();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(record),
+                hInstance: instance,
+                lpszClassName: w!("AndrilTypingTest"),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("AndrilTypingTest"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .unwrap();
+            // Virtual keys and scan codes for C, O, D, E.
+            for (key, scan) in [(0x43, 0x2E), (0x4F, 0x18), (0x44, 0x20), (0x45, 0x12)] {
+                let lparam = LPARAM(1 | (scan << 16));
+                PostMessageW(Some(window), WM_KEYDOWN, WPARAM(key), lparam).unwrap();
+            }
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, Some(window), 0, 0, PM_REMOVE).as_bool() {
+                deliver(&message);
+            }
+            let _ = DestroyWindow(window);
+        }
+        TYPED.with(|typed| assert_eq!(typed.borrow().to_lowercase(), "code"));
+    }
 }

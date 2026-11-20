@@ -90,6 +90,12 @@ pub struct Launcher {
     /// "All Apps" followed by the categories that have apps.
     tabs: Vec<&'static str>,
     tab_categories: Vec<Category>,
+    /// Measured widths of the tab labels, kept until the tabs change.
+    tab_widths: Vec<i32>,
+    /// Positions in `apps` shown by the active tab, in order.
+    candidates: Vec<usize>,
+    /// The app names, prepared for searching.
+    index: search::Index,
     active_tab: usize,
     hidden: Hidden,
     preferences: Preferences,
@@ -149,6 +155,9 @@ impl Launcher {
             categories: Vec::new(),
             tabs: vec![ALL_APPS],
             tab_categories: Vec::new(),
+            tab_widths: Vec::new(),
+            candidates: Vec::new(),
+            index: search::Index::default(),
             active_tab: 0,
             hidden: Hidden::load(),
             preferences,
@@ -168,6 +177,7 @@ impl Launcher {
             chrome: None,
             canvas: None,
         };
+        launcher.update_tabs();
         launcher.update_results();
         launcher.reload_catalog();
         launcher
@@ -208,6 +218,7 @@ impl Launcher {
         self.scroll = 0.0;
         self.scroll_target = 0.0;
         self.caret_visible = true;
+        self.update_candidates();
         self.update_results();
 
         self.origin = self.layout.origin(self.monitor.bounds);
@@ -224,6 +235,11 @@ impl Launcher {
         self.opacity = 0.0;
         self.paint();
         drawer.show();
+        if drawer.has_focus() {
+            log::info!("apps: opened with keyboard focus");
+        } else {
+            log::warn!("apps: opened but Windows did not give it keyboard focus");
+        }
         self.set_animating(true);
         self.host.start_timer(CARET_TIMER, CARET_INTERVAL);
         // Pick up apps installed or removed since the last look.
@@ -285,6 +301,7 @@ impl Launcher {
         self.painter.forget_labels();
         self.monitor = monitor;
         self.close();
+        self.update_tabs();
         self.update_results();
         self.queue_all_icons();
     }
@@ -454,6 +471,7 @@ impl Launcher {
         self.selected = None;
         self.scroll = 0.0;
         self.scroll_target = 0.0;
+        self.update_candidates();
         self.update_results();
         self.invalidate();
     }
@@ -494,7 +512,10 @@ impl Launcher {
 
     fn query_changed(&mut self) {
         // A search covers every app, as in Spotlight.
-        self.active_tab = 0;
+        if self.active_tab != 0 {
+            self.active_tab = 0;
+            self.update_candidates();
+        }
         self.update_results();
         self.selected = (!self.query.is_empty() && !self.results.is_empty()).then_some(0);
         self.scroll = 0.0;
@@ -504,9 +525,9 @@ impl Launcher {
         self.invalidate();
     }
 
-    /// Recomputes the tabs, the results for the current tab and query, and
-    /// the layout.
-    fn update_results(&mut self) {
+    /// Recomputes the tabs from the apps' categories. Only needed when the
+    /// apps or the display scale change.
+    fn update_tabs(&mut self) {
         self.tab_categories = Category::ALL
             .into_iter()
             .filter(|category| self.categories.contains(category))
@@ -514,36 +535,37 @@ impl Launcher {
         self.tabs = std::iter::once(ALL_APPS)
             .chain(self.tab_categories.iter().map(|category| category.label()))
             .collect();
+        let metrics = layout::Metrics::for_scale(self.monitor.scale);
+        self.tab_widths = self.painter.tab_widths(metrics.tab_font, &self.tabs);
         if self.active_tab > self.tab_categories.len() {
             self.active_tab = 0;
         }
+        self.update_candidates();
+    }
 
+    /// Recomputes which apps the active tab shows.
+    fn update_candidates(&mut self) {
         let category = self
             .active_tab
             .checked_sub(1)
             .map(|index| self.tab_categories[index]);
-        let candidates: Vec<usize> = (0..self.apps.len())
+        self.candidates = (0..self.apps.len())
             .filter(|&index| category.is_none_or(|category| self.categories[index] == category))
             .collect();
-        self.results = search::rank(
-            &self.query,
-            candidates
-                .iter()
-                .map(|&index| self.apps[index].name.as_str()),
-        )
-        .into_iter()
-        .map(|position| candidates[position])
-        .collect();
-        self.selected = self.selected.filter(|&index| index < self.results.len());
+    }
 
-        let metrics = layout::Metrics::for_scale(self.monitor.scale);
-        let widths = self.painter.tab_widths(metrics.tab_font, &self.tabs);
+    /// Recomputes the results for the current tab and query, and the
+    /// layout. This runs on every keystroke, so it does only the search
+    /// itself and some arithmetic.
+    fn update_results(&mut self) {
+        self.results = self.index.rank(&self.query, &self.candidates);
+        self.selected = self.selected.filter(|&index| index < self.results.len());
         self.layout = Layout::compute(
             screen_size(self.monitor),
             self.monitor.scale,
             self.preferences.view,
             self.results.len(),
-            &widths,
+            &self.tab_widths,
         );
         let max = self.layout.grid.max_scroll() as f32;
         self.scroll = self.scroll.clamp(0.0, max);
@@ -564,6 +586,7 @@ impl Launcher {
             .checked_sub(1)
             .map(|index| self.tab_categories[index]);
         self.categories = apps.iter().map(category::classify).collect();
+        self.index = search::Index::new(apps.iter().map(|app| app.name.as_str()));
         self.apps = apps;
         // Keep the same tab and app selected if they are still there.
         self.active_tab = active_category
@@ -574,6 +597,7 @@ impl Launcher {
                     .position(|c| c == category)
             })
             .map_or(0, |position| position + 1);
+        self.update_tabs();
         self.update_results();
         self.selected =
             selected_id.and_then(|id| self.results.iter().position(|&app| self.apps[app].id == id));
@@ -758,13 +782,8 @@ pub fn preview(
     let candidates: Vec<usize> = (0..apps.len())
         .filter(|&index| category.is_none_or(|category| categories[index] == *category))
         .collect();
-    let results: Vec<usize> = search::rank(
-        query,
-        candidates.iter().map(|&index| apps[index].name.as_str()),
-    )
-    .into_iter()
-    .map(|position| candidates[position])
-    .collect();
+    let results =
+        search::Index::new(apps.iter().map(|app| app.name.as_str())).rank(query, &candidates);
 
     let view = match view {
         Some("list") => View::List,
