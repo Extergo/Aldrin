@@ -37,6 +37,14 @@ impl Apartment {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
         Ok(Self(()))
     }
+
+    /// For a worker thread that waits on Windows Runtime operations, which
+    /// a single-threaded apartment without a message loop must not do.
+    pub fn enter_multithreaded() -> windows::core::Result<Self> {
+        // SAFETY: as above, for the multithreaded apartment.
+        unsafe { CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) }.ok()?;
+        Ok(Self(()))
+    }
 }
 
 impl Drop for Apartment {

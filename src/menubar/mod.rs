@@ -3,16 +3,22 @@
 //! the right. Everything the taskbar showed that the dock does not.
 //!
 //! This file is the controller: it owns the window, keeps the readings,
-//! decides when the bar is on screen, and paints. Clicks are handed back
-//! to the owner as an [`Item`] and where its menu should hang.
+//! decides when the bar is on screen, and paints. The status items open
+//! their panels here; clicks on the menus at the left are handed back to
+//! the owner as an [`Item`] and where its menu should hang.
 
+pub mod calendar;
 pub mod layout;
+pub mod panel;
 pub mod power;
 pub mod settings;
+pub mod sheet;
 pub mod status;
 
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+
+use panel::{Effect, Panel};
+use sheet::Kind;
 
 pub use layout::Item;
 use layout::{Contents, Layout};
@@ -24,8 +30,10 @@ use crate::geometry::{Point, Rect};
 use crate::platform::menubar::{Input, MenuBarWindow};
 use crate::platform::monitor::Monitor;
 use crate::platform::status as readings;
+use crate::platform::system::{self, Service};
 use crate::platform::text::Font;
 use crate::platform::window::{Notifier, Window};
+use crate::platform::{keyboard, shell};
 use crate::render::{Bitmap, Color};
 
 /// Timer id for slide animation ticks; the owner forwards it to
@@ -88,7 +96,8 @@ pub struct MenuBar {
     autohide: AutoHide,
     /// Windows says a full-screen app has the screen.
     fullscreen: bool,
-    statuses: Option<Receiver<Status>>,
+    system: Option<Service>,
+    panel: Panel,
     shown: Shown,
     fonts: Option<Fonts>,
     layout: Layout,
@@ -107,7 +116,7 @@ impl MenuBar {
         let window = MenuBarWindow::create()
             .inspect_err(|error| log::error!("no menu bar: {error}"))
             .ok();
-        let statuses = window.is_some().then(|| readings::watch(notifier));
+        let system = window.is_some().then(|| Service::start(notifier));
         let mut bar = Self {
             window,
             host,
@@ -115,7 +124,8 @@ impl MenuBar {
             settings: Watched::load(),
             autohide: AutoHide::new(Timing::default()),
             fullscreen: false,
-            statuses,
+            system,
+            panel: Panel::new(),
             shown: Shown {
                 app_name: String::new(),
                 clock: readings::clock(),
@@ -197,17 +207,70 @@ impl MenuBar {
 
     /// New network, sound or battery readings may be waiting.
     pub fn on_background(&mut self) {
-        let Some(latest) = self
-            .statuses
-            .as_ref()
-            .and_then(|statuses| statuses.try_iter().last())
-        else {
+        let Some(latest) = self.system.as_ref().and_then(Service::latest) else {
             return;
         };
         if latest != self.shown.status {
+            self.panel.update(&latest);
             self.shown.status = latest;
             self.relayout();
         }
+    }
+
+    /// Closes any open panel, as clicking elsewhere does on macOS.
+    pub fn close_panel(&mut self) {
+        if self.panel.close() {
+            self.set_open(None);
+        }
+    }
+
+    pub fn on_panel_input(&mut self, input: crate::platform::panel::Input) {
+        for effect in self.panel.on_input(input) {
+            match effect {
+                Effect::Command(command) => {
+                    if let Some(system) = &self.system {
+                        system.send(command);
+                    }
+                }
+                Effect::Open(location) => {
+                    shell::open_location(location);
+                }
+                Effect::Notifications => keyboard::send_shortcut(&[0x5B, 0x4E]),
+                Effect::Closed => self.set_open(None),
+            }
+        }
+        // A panel can switch to another (Control Center to Sound).
+        let item = self.panel.kind().map(item_for);
+        if item.is_some() && item != self.open {
+            self.set_open(item);
+        }
+    }
+
+    /// Opens a status item's panel, or closes it if it is already open.
+    fn toggle_panel(&mut self, item: Item, rect: Rect) {
+        let Some(kind) = kind_for(item) else {
+            return;
+        };
+        if self.panel.kind() == Some(kind) {
+            self.close_panel();
+            return;
+        }
+        let origin = self.last_origin.unwrap_or_default();
+        let on_screen = Rect::new(
+            origin.x + rect.left,
+            origin.y + rect.top,
+            origin.x + rect.right,
+            origin.y + rect.bottom,
+        );
+        self.set_open(Some(item));
+        self.panel.open(
+            kind,
+            on_screen,
+            self.monitor.bounds,
+            self.monitor.scale,
+            &self.shown.status,
+            readings::today(),
+        );
     }
 
     /// Feeds one mouse movement, for auto-hide.
@@ -230,7 +293,7 @@ impl MenuBar {
             && position.x < screen.right;
         let pointer = Pointer {
             at_edge,
-            over_dock: over_bar && self.autohide.is_active(),
+            over_dock: (over_bar || self.panel.kind().is_some()) && self.autohide.is_active(),
             // Upward travel pushes into the top edge.
             push: if relative { -dy } else { ABSOLUTE_DEVICE_PUSH },
             fullscreen: at_edge && !self.autohide.is_active() && fullscreen(),
@@ -248,6 +311,11 @@ impl MenuBar {
         match input {
             Input::Press(point) => {
                 let (item, rect) = self.layout.item_at(point)?;
+                if kind_for(item).is_some() {
+                    self.toggle_panel(item, rect);
+                    return None;
+                }
+                self.close_panel();
                 let origin = self.last_origin.unwrap_or_default();
                 Some(Click {
                     item,
@@ -347,6 +415,28 @@ impl MenuBar {
             }
             self.ticking = wants_ticks;
         }
+    }
+}
+
+/// The panel a status item opens; the menus at the left have none.
+fn kind_for(item: Item) -> Option<Kind> {
+    match item {
+        Item::System | Item::App => None,
+        Item::Network => Some(Kind::Network),
+        Item::Sound => Some(Kind::Sound),
+        Item::Battery => Some(Kind::Battery),
+        Item::ControlCenter => Some(Kind::ControlCenter),
+        Item::Clock => Some(Kind::Clock),
+    }
+}
+
+fn item_for(kind: Kind) -> Item {
+    match kind {
+        Kind::Network => Item::Network,
+        Kind::Sound => Item::Sound,
+        Kind::Battery => Item::Battery,
+        Kind::ControlCenter => Item::ControlCenter,
+        Kind::Clock => Item::Clock,
     }
 }
 
@@ -464,13 +554,27 @@ fn paint_control_center(canvas: &mut Bitmap, x: i32, size: i32, height: i32, sca
 
 /// The bar as it would look now, over what is on screen behind it, for
 /// `andril preview-menubar`.
+/// A panel as it would look now, for `andril preview-panel`.
+pub fn preview_panel(kind: Kind) -> Option<Bitmap> {
+    let monitor = crate::platform::monitor::primary();
+    let status = system::read_once();
+    log::info!("preview status: {status:?}");
+    Panel::preview(
+        kind,
+        &status,
+        readings::today(),
+        monitor.bounds,
+        monitor.scale,
+    )
+}
+
 pub fn preview(app_name: &str, open: Option<Item>) -> Option<Bitmap> {
     let monitor = crate::platform::monitor::primary();
     let fonts = Fonts::new(monitor.scale)?;
     let shown = Shown {
         app_name: app_name.to_string(),
         clock: readings::clock(),
-        status: readings::read_once(),
+        status: system::read_once(),
     };
     log::info!("preview status: {:?}", shown.status);
     let layout = Layout::compute(

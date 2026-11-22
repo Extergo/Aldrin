@@ -5,18 +5,11 @@ use std::collections::HashMap;
 
 use super::layout::{Layout, View};
 use crate::geometry::Rect;
+use crate::glass::SOLID_GLASS;
 use crate::platform::catalog::Entry;
 use crate::platform::text::Font;
 use crate::render::{Bitmap, Color, Mask};
 
-/// The panel when nothing could be copied from behind it.
-const SOLID_GLASS: Color = Color::rgba(30, 30, 34, 255);
-/// How much of the brightness behind the panel shows through.
-const GLASS_BRIGHTNESS: f32 = 0.55;
-/// A dark wash over the glass so text stays legible on any background.
-const GLASS_TINT: Color = Color::rgba(16, 16, 20, 110);
-const RIM: Color = Color::rgba(255, 255, 255, 44);
-const SHADOW: Color = Color::rgba(0, 0, 0, 120);
 const DIVIDER: Color = Color::rgba(255, 255, 255, 22);
 
 const TEXT: Color = Color::rgba(255, 255, 255, 242);
@@ -59,35 +52,13 @@ pub struct Scene<'a> {
 /// The panel's background for one opening: its shadow, frosted glass made
 /// from `behind` (what is on screen under the panel), and a fine rim.
 pub fn chrome(layout: &Layout, behind: Option<&Bitmap>) -> Bitmap {
-    let (width, height) = (layout.window.width as u32, layout.window.height as u32);
-    let scale = layout.metrics.scale;
-    let radius = layout.metrics.radius;
-    let panel = layout.panel;
-    let (left, top) = (panel.left as f32, panel.top as f32);
-    let (w, h) = (panel.width() as f32, panel.height() as f32);
-
-    let mut canvas = Bitmap::new(width, height);
-    canvas.fill_rounded_rect(left, top + 10.0 * scale, w, h, radius, SHADOW);
-    canvas.blur((12.0 * scale).round() as u32);
-
-    let (pw, ph) = (panel.width() as u32, panel.height() as u32);
-    let glass = match behind {
-        Some(image) if image.width() == pw && image.height() == ph => {
-            let mut small = image.downscaled((pw / 4).max(1), (ph / 4).max(1));
-            small.blur(4);
-            small.darken(GLASS_BRIGHTNESS);
-            small.resized(pw, ph)
-        }
-        _ => {
-            let mut solid = Bitmap::new(pw, ph);
-            solid.fill_rounded_rect(0.0, 0.0, w, h, 0.0, SOLID_GLASS);
-            solid
-        }
-    };
-    canvas.draw_rounded(&glass, panel.left, panel.top, radius);
-    canvas.fill_rounded_rect(left, top, w, h, radius, GLASS_TINT);
-    canvas.stroke_rounded_rect(left, top, w, h, radius, scale.max(1.0), RIM);
-    canvas
+    crate::glass::glass(
+        layout.window,
+        layout.panel,
+        layout.metrics.radius,
+        layout.metrics.scale,
+        behind,
+    )
 }
 
 #[derive(Default)]

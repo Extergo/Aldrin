@@ -26,16 +26,56 @@ pub struct Sound {
 pub struct Battery {
     pub percent: u8,
     pub charging: bool,
+    /// Running on mains power, whether or not it is charging.
+    pub plugged_in: bool,
 }
 
-/// Everything the status items show except the clock.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A sound output device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub name: String,
+    /// The one Windows plays through by default.
+    pub default: bool,
+}
+
+/// A Wi-Fi network in range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    /// 0 to 100.
+    pub signal: u8,
+    pub secured: bool,
+    /// Windows' saved profile for it, through which it can be joined.
+    pub profile: Option<String>,
+    pub connected: bool,
+}
+
+/// The Wi-Fi adapter, when there is one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wifi {
+    /// The radio is on.
+    pub on: bool,
+    /// Networks in range, connected first, then strongest first.
+    pub networks: Vec<WifiNetwork>,
+    /// Windows withholds the list until desktop apps may use location.
+    pub location_denied: bool,
+}
+
+/// Everything the status items and their panels show except the clock.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub network: Network,
     /// `None` when there is no output device.
     pub sound: Option<Sound>,
     /// `None` on a PC without a battery, which then shows no battery item.
     pub battery: Option<Battery>,
+    pub outputs: Vec<Output>,
+    /// `None` without a Wi-Fi adapter.
+    pub wifi: Option<Wifi>,
+    /// Whether the Bluetooth radio is on; `None` without one.
+    pub bluetooth: Option<bool>,
+    /// The display's brightness from 0.0 to 1.0, if it can be changed.
+    pub brightness: Option<f32>,
 }
 
 impl Default for Status {
@@ -44,6 +84,74 @@ impl Default for Status {
             network: Network::Offline,
             sound: None,
             battery: None,
+            outputs: Vec::new(),
+            wifi: None,
+            bluetooth: None,
+            brightness: None,
+        }
+    }
+}
+
+/// Changes the panels ask for, carried out off the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    SetVolume(f32),
+    SetMuted(bool),
+    SetBrightness(f32),
+    SetWifi(bool),
+    SetBluetooth(bool),
+    /// Join a network through its saved profile.
+    Join(String),
+    /// Look for Wi-Fi networks now, for an open Wi-Fi panel.
+    Scan,
+}
+
+/// Icons the panels draw, from the same font.
+pub mod glyph {
+    pub const WIFI: char = '\u{E701}';
+    pub const ETHERNET: char = '\u{E839}';
+    pub const BLUETOOTH: char = '\u{E702}';
+    pub const BRIGHTNESS: char = '\u{E706}';
+    pub const SPEAKER: char = '\u{E995}';
+    pub const SPEAKER_MUTED: char = '\u{E74F}';
+    pub const OUTPUT: char = '\u{E7F5}';
+    pub const HEADPHONES: char = '\u{E7F6}';
+    pub const LOCK: char = '\u{E72E}';
+}
+
+/// Windows lists a network once per profile and once without; keeps one
+/// entry per name (the connected one, else one with a saved profile, else
+/// the strongest), connected first, then strongest first.
+pub fn tidy_networks(networks: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
+    let rank = |n: &WifiNetwork| (n.connected, n.profile.is_some(), n.signal);
+    let mut kept: Vec<WifiNetwork> = Vec::new();
+    for network in networks {
+        match kept.iter_mut().find(|k| k.ssid == network.ssid) {
+            Some(existing) if rank(&network) > rank(existing) => *existing = network,
+            Some(_) => {}
+            None => kept.push(network),
+        }
+    }
+    kept.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then(b.signal.cmp(&a.signal))
+            .then(a.ssid.cmp(&b.ssid))
+    });
+    kept
+}
+
+impl Output {
+    /// Headphones for anything that sounds like them, else a speaker.
+    pub fn glyph(&self) -> char {
+        let name = self.name.to_lowercase();
+        if ["headphone", "headset", "earbud", "airpods", "buds"]
+            .iter()
+            .any(|word| name.contains(word))
+        {
+            glyph::HEADPHONES
+        } else {
+            glyph::OUTPUT
         }
     }
 }
@@ -94,6 +202,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn networks_are_listed_once_connected_first_then_by_signal() {
+        let network = |ssid: &str, signal, profile: bool, connected| WifiNetwork {
+            ssid: ssid.into(),
+            signal,
+            secured: true,
+            profile: profile.then(|| ssid.to_string()),
+            connected,
+        };
+        let tidy = tidy_networks(vec![
+            network("Cafe", 90, false, false),
+            network("Home", 40, false, false),
+            network("Home", 40, true, true),
+            network("Neighbour", 60, false, false),
+        ]);
+        let names: Vec<_> = tidy.iter().map(|n| n.ssid.as_str()).collect();
+        assert_eq!(names, ["Home", "Cafe", "Neighbour"]);
+        assert!(tidy[0].connected && tidy[0].profile.is_some());
+    }
+
+    #[test]
+    fn headphones_look_like_headphones() {
+        let output = |name: &str| Output {
+            name: name.into(),
+            default: false,
+        };
+        assert_eq!(output("Headphones (WH-1000XM5)").glyph(), glyph::HEADPHONES);
+        assert_eq!(output("Speakers (Realtek)").glyph(), glyph::OUTPUT);
+    }
+
+    #[test]
     fn wifi_bars_follow_signal() {
         let wifi = |signal| Network::WiFi { signal }.glyph();
         assert_eq!(wifi(Some(10)), '\u{E872}');
@@ -116,7 +254,14 @@ mod tests {
 
     #[test]
     fn battery_rounds_up_to_the_next_tenth() {
-        let battery = |percent, charging| Battery { percent, charging }.glyph();
+        let battery = |percent, charging| {
+            Battery {
+                percent,
+                charging,
+                plugged_in: charging,
+            }
+            .glyph()
+        };
         assert_eq!(battery(0, false), '\u{EBA0}');
         assert_eq!(battery(1, false), '\u{EBA1}');
         assert_eq!(battery(100, false), '\u{EBAA}');

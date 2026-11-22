@@ -303,6 +303,19 @@ impl Bitmap {
         }
     }
 
+    /// The part of this bitmap at (`x`, `y`) of size `width` x `height`,
+    /// clipped to what exists; anything outside stays transparent.
+    pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Bitmap {
+        let mut out = Bitmap::new(width, height);
+        let columns = width.min(self.width.saturating_sub(x)) as usize;
+        for row in 0..height.min(self.height.saturating_sub(y)) {
+            let from = ((y + row) * self.width + x) as usize;
+            let to = (row * width) as usize;
+            out.pixels[to..to + columns].copy_from_slice(&self.pixels[from..from + columns]);
+        }
+        out
+    }
+
     /// Blurs in place: three box-blur passes per axis, which together
     /// approximate a Gaussian. Meant for small images (a wallpaper scaled
     /// down) that are then enlarged.

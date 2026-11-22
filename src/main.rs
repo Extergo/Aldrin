@@ -11,6 +11,7 @@ mod apps;
 mod cli;
 mod dock;
 mod geometry;
+mod glass;
 mod guardian;
 mod hotkeys;
 mod launcher;
@@ -72,6 +73,22 @@ fn main() -> ExitCode {
             app_name,
             open,
         }) => preview_menu_bar(&path, &app_name, open),
+        Ok(Command::PreviewPanel { path, kind }) => {
+            platform::process::init();
+            match menubar::preview_panel(kind) {
+                Some(frame) => match std::fs::write(&path, frame.to_bmp()) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("could not write {path}: {error}");
+                        ExitCode::FAILURE
+                    }
+                },
+                None => {
+                    eprintln!("could not render the panel");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(Command::Guardian {
             process_id,
             auto_hide,

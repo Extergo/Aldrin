@@ -1,223 +1,20 @@
-//! Readings for the menu bar: network, sound, battery, the clock, and
-//! names of people and programs.
-//!
-//! Network, sound and battery are read once a second on a background
-//! thread, since some of them are calls into system services, and only
-//! changes are sent on. The clock is cheap and read on the UI thread.
+//! Readings for the menu bar that are cheap enough for the UI thread: the
+//! clock and calendar, and names of people and programs. Network, sound and
+//! the rest are read in the background by `system`.
 
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
-
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::{
-    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SLONGDATE, TIME_NOSECONDS,
+    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_SLONGDATE,
+    TIME_NOSECONDS,
 };
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
-use windows::Win32::NetworkManagement::WiFi::{
-    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanEnumInterfaces,
-    WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, wlan_interface_state_connected,
-    wlan_intf_opcode_current_connection,
-};
-use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use super::process::Apartment;
-use super::window::Notifier;
-use crate::menubar::status::{Battery, Network, Sound, Status};
-
-/// NLM_CONNECTIVITY flags meaning some network, local or internet, over
-/// IPv4 or IPv6.
-const CONNECTED: i32 = 0x10 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400;
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Starts reading network, sound and battery. The first reading is sent at
-/// once, then each change; `notifier` wakes the UI thread for each.
-pub fn watch(notifier: Notifier) -> Receiver<Status> {
-    let (sender, receiver) = mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("status".into())
-        .spawn(move || {
-            let _apartment = match Apartment::enter() {
-                Ok(apartment) => apartment,
-                Err(error) => {
-                    log::error!("status readings unavailable: {error}");
-                    return;
-                }
-            };
-            let mut reader = Reader::new();
-            let mut last = None;
-            loop {
-                let status = reader.read();
-                if last != Some(status) {
-                    if sender.send(status).is_err() {
-                        return;
-                    }
-                    notifier.notify();
-                    last = Some(status);
-                }
-                std::thread::sleep(POLL_INTERVAL);
-            }
-        });
-    if let Err(error) = spawned {
-        log::error!("could not start the status thread: {error}");
-    }
-    receiver
-}
-
-/// Reads everything once. For previews and the command line.
-pub fn read_once() -> Status {
-    let _apartment = Apartment::enter();
-    Reader::new().read()
-}
-
-struct Reader {
-    networks: Option<INetworkListManager>,
-    devices: Option<IMMDeviceEnumerator>,
-    wlan: Option<HANDLE>,
-}
-
-impl Reader {
-    fn new() -> Self {
-        // SAFETY: COM is initialised on this thread (see the callers); each
-        // object is used only on it.
-        let networks = unsafe { CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL) }
-            .inspect_err(|error| log::warn!("network state unavailable: {error}"))
-            .ok();
-        // SAFETY: as above.
-        let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .inspect_err(|error| log::warn!("sound state unavailable: {error}"))
-            .ok();
-        let mut version = 0;
-        let mut handle = HANDLE::default();
-        // SAFETY: both out-pointers are live locals. A PC without Wi-Fi (or
-        // with its service stopped) fails here, which only means no Wi-Fi.
-        let wlan = (unsafe { WlanOpenHandle(2, None, &mut version, &mut handle) }
-            == ERROR_SUCCESS.0)
-            .then_some(handle);
-        Self {
-            networks,
-            devices,
-            wlan,
-        }
-    }
-
-    fn read(&mut self) -> Status {
-        Status {
-            network: self.network(),
-            sound: self.sound(),
-            battery: battery(),
-        }
-    }
-
-    fn network(&self) -> Network {
-        if let Some(signal) = self.wifi() {
-            return Network::WiFi { signal };
-        }
-        // SAFETY: a plain COM call on an object owned by this thread.
-        let connected = self
-            .networks
-            .as_ref()
-            .and_then(|networks| unsafe { networks.GetConnectivity() }.ok())
-            .is_some_and(|flags| flags.0 & CONNECTED != 0);
-        if connected {
-            Network::Ethernet
-        } else {
-            Network::Offline
-        }
-    }
-
-    /// `Some` if a Wi-Fi adapter is connected, with its signal if Windows
-    /// will share it (recent versions may want location permission).
-    fn wifi(&self) -> Option<Option<u8>> {
-        let handle = self.wlan?;
-        // SAFETY: the interface list and connection attributes are
-        // allocated by the WLAN service, read only within the sizes it
-        // reports, and freed with WlanFreeMemory before returning.
-        unsafe {
-            let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-            if WlanEnumInterfaces(handle, None, &mut list) != ERROR_SUCCESS.0 || list.is_null() {
-                return None;
-            }
-            let count = (*list).dwNumberOfItems as usize;
-            let interfaces = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), count);
-            let connected = interfaces
-                .iter()
-                .find(|interface| interface.isState == wlan_interface_state_connected)
-                .map(|interface| interface.InterfaceGuid);
-            WlanFreeMemory(list.cast());
-            let guid = connected?;
-
-            let mut size = 0;
-            let mut data = std::ptr::null_mut();
-            let queried = WlanQueryInterface(
-                handle,
-                &guid,
-                wlan_intf_opcode_current_connection,
-                None,
-                &mut size,
-                &mut data,
-                None,
-            ) == ERROR_SUCCESS.0;
-            if !queried || data.is_null() {
-                return Some(None);
-            }
-            let signal = (size as usize >= size_of::<WLAN_CONNECTION_ATTRIBUTES>()).then(|| {
-                let attributes = &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
-                attributes
-                    .wlanAssociationAttributes
-                    .wlanSignalQuality
-                    .min(100) as u8
-            });
-            WlanFreeMemory(data);
-            Some(signal)
-        }
-    }
-
-    fn sound(&self) -> Option<Sound> {
-        let devices = self.devices.as_ref()?;
-        // SAFETY: plain COM calls on objects owned by this thread. The
-        // default device is looked up each time, so switching outputs is
-        // followed.
-        unsafe {
-            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-            let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-            Some(Sound {
-                level: volume.GetMasterVolumeLevelScalar().ok()?,
-                muted: volume.GetMute().ok()?.as_bool(),
-            })
-        }
-    }
-}
-
-impl Drop for Reader {
-    fn drop(&mut self) {
-        if let Some(handle) = self.wlan {
-            // SAFETY: closes the handle opened in `new`, once.
-            unsafe { WlanCloseHandle(handle, None) };
-        }
-    }
-}
-
-fn battery() -> Option<Battery> {
-    let mut power = SYSTEM_POWER_STATUS::default();
-    // SAFETY: `power` is a live out-parameter of the right type.
-    unsafe { GetSystemPowerStatus(&mut power) }.ok()?;
-    // 128: no system battery; 255: unknown.
-    if power.BatteryFlag & 128 != 0 || power.BatteryFlag == 255 || power.BatteryLifePercent > 100 {
-        return None;
-    }
-    Some(Battery {
-        percent: power.BatteryLifePercent,
-        charging: power.BatteryFlag & 8 != 0,
-    })
-}
+use crate::menubar::calendar::Today;
 
 /// The clock as macOS shows it, in the user's language and with their
 /// 12- or 24-hour preference: "Sun 22 Nov  14:05".
@@ -250,6 +47,58 @@ fn date_pattern() -> &'static str {
         unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SLONGDATE, buffer) }
     });
     crate::menubar::layout::clock_date_pattern(&long_date)
+}
+
+/// Today's date, with month and weekday names in the user's language and
+/// their first day of the week, for the calendar under the clock.
+pub fn today() -> Today {
+    // SAFETY: takes no arguments.
+    let now = unsafe { GetLocalTime() };
+    let format = |date: &SYSTEMTIME, pattern: &str| {
+        let pattern = HSTRING::from(pattern);
+        format_with(|buffer| {
+            // SAFETY: a null locale means the user's; the date, pattern and
+            // buffer are live for the call.
+            unsafe {
+                GetDateFormatEx(
+                    PCWSTR::null(),
+                    Default::default(),
+                    Some(date),
+                    &pattern,
+                    buffer,
+                    PCWSTR::null(),
+                )
+            }
+        })
+    };
+    // 1 January 2023 was a Sunday.
+    let weekday_letters = std::array::from_fn(|offset| {
+        let date = SYSTEMTIME {
+            wYear: 2023,
+            wMonth: 1,
+            wDay: 1 + offset as u16,
+            ..Default::default()
+        };
+        format(&date, "ddd")
+            .chars()
+            .next()
+            .map(String::from)
+            .unwrap_or_default()
+    });
+    let first = format_with(|buffer| {
+        // SAFETY: a null locale means the user's; the buffer is live.
+        unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, buffer) }
+    });
+    // Windows counts from Monday (0) to Sunday (6).
+    let first_weekday = first.trim().parse::<u32>().map_or(0, |day| (day + 1) % 7);
+    Today {
+        year: i32::from(now.wYear),
+        month: u32::from(now.wMonth),
+        day: u32::from(now.wDay),
+        month_name: format(&now, "MMMM"),
+        weekday_letters,
+        first_weekday,
+    }
 }
 
 /// Calls a Windows formatter that fills a UTF-16 buffer and returns the

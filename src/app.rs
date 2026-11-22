@@ -498,11 +498,15 @@ impl Handler for App {
             Event::Timer(_) => {}
             Event::WindowsChanged => self.refresh(),
             Event::Click(point) => {
+                self.menu_bar.close_panel();
                 if let Some(index) = self.dock.item_at(point) {
                     self.click(index);
                 }
             }
-            Event::ContextMenu(point) => self.context_menu(self.dock.item_at(point)),
+            Event::ContextMenu(point) => {
+                self.menu_bar.close_panel();
+                self.context_menu(self.dock.item_at(point));
+            }
             Event::OverviewSelected(window) => self.show_window(window),
             Event::Drawer(input) => {
                 if let Some(request) = self.launcher.on_input(input) {
@@ -513,12 +517,16 @@ impl Handler for App {
                 self.launcher.on_background();
                 self.menu_bar.on_background();
             }
+            Event::Panel(input) => self.menu_bar.on_panel_input(input),
             Event::MenuBar(input) => {
                 if let Some(click) = self.menu_bar.on_input(input) {
                     self.menu_bar_click(click);
                 }
             }
-            Event::Hotkey(hotkey) => self.hotkey(hotkey),
+            Event::Hotkey(hotkey) => {
+                self.menu_bar.close_panel();
+                self.hotkey(hotkey);
+            }
             Event::DisplayChanged => {
                 self.dock.set_monitor(monitor::primary());
                 self.launcher.set_monitor(monitor::primary());

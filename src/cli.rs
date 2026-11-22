@@ -19,6 +19,8 @@ Usage: andril [COMMAND]
             keep it on screen (the default)
   preview-menubar FILE.bmp [--open] [APP NAME]
             Render the menu bar to an image (development aid)
+  preview-panel FILE.bmp control-center|sound|network|battery|clock
+            Render one of the menu bar's panels to an image (development aid)
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +43,10 @@ pub enum Command {
         app_name: String,
         /// Draw the system menu highlighted, as when its menu is open.
         open: bool,
+    },
+    PreviewPanel {
+        path: String,
+        kind: crate::menubar::sheet::Kind,
     },
     /// Internal: see `guardian.rs`.
     Guardian {
@@ -91,6 +97,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 path: (*path).into(),
                 app_name: name.join(" "),
                 open: rest.contains(&"--open"),
+            })
+        }
+        ["preview-panel", path, kind] => {
+            use crate::menubar::sheet::Kind;
+            let kind = match *kind {
+                "control-center" => Kind::ControlCenter,
+                "sound" => Kind::Sound,
+                "network" => Kind::Network,
+                "battery" => Kind::Battery,
+                "clock" => Kind::Clock,
+                other => return Err(format!("no panel called {other}")),
+            };
+            Ok(Command::PreviewPanel {
+                path: (*path).into(),
+                kind,
             })
         }
         ["autostart", "on"] => Ok(Command::Autostart(true)),

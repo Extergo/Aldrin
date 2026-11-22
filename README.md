@@ -40,18 +40,37 @@ of the screen as on macOS.
   it, the frontmost app's name, with Hide, Hide Others, Show All and Quit.
 - **Right:** network, sound, battery (on PCs that have one), Control
   Center, and the date and time in your language and 12/24-hour format.
-  Clicking them opens Windows' own panels: the network icon the Wi-Fi
-  list, sound the output picker (Win+Ctrl+V), battery and Control Center
-  Quick Settings (Win+A), and the clock the notifications and calendar
-  (Win+N).
+  Each opens a frosted panel underneath it, as on macOS:
+  - **Control Center:** Wi-Fi (or Ethernet) and Bluetooth, with round
+    buttons that switch the radios on and off; Display and Sound sliders.
+    The Display slider changes the monitor's own brightness over DDC/CI
+    and appears only for displays that support it. Clicking the Sound
+    module opens the Sound panel.
+  - **Sound:** a volume slider and the output devices, the default one
+    highlighted. Windows offers no public way to change the default
+    output, so clicking a device opens Sound settings.
+  - **Wi-Fi:** an on/off switch, the current network, known networks
+    (click to join) and other networks (Windows asks for their password).
+    Recent Windows versions list networks only when apps may use location;
+    the panel says so and links to the setting. Without a Wi-Fi adapter it
+    shows Ethernet instead.
+  - **Battery:** charge and power source.
+  - **Clock:** this month's calendar, Notification Center (Windows' own,
+    Win+N) and Date & Time settings.
+
+  Clicking elsewhere or pressing Escape closes a panel; clicking its item
+  again does too.
 - It reserves its strip like the taskbar did, so maximised windows stop
   below it, and it gets out of the way of full-screen apps.
 - `andril menu-bar auto-hide` hides it until the pointer pushes into the
   top edge, like the dock; `andril menu-bar always-shown` brings it back
   (the default). The choice is kept in `%APPDATA%\Andril\menu-bar.txt`.
 
-Network, sound and battery are read once a second on a background thread;
-the menu bar is only redrawn when something it shows changes.
+Everything the panels show is read once a second on a background thread
+(monitor brightness every five seconds, as asking the display is slow), and
+changes such as dragging a slider are carried out there too, so the panels
+never wait on Windows. The menu bar and an open panel are only redrawn
+when something they show changes.
 
 ## The Apps window
 
@@ -101,6 +120,7 @@ cargo run -- catalog visual studio
 cargo run -- launch-app Chrome
 cargo run -- preview-drawer out.bmp --tab=2 --list vis   # render a frame
 cargo run -- preview-menubar bar.bmp --open Google Chrome
+cargo run -- preview-panel cc.bmp control-center   # or sound, network, battery, clock
 ```
 
 Logs are in `%LOCALAPPDATA%\Andril\andril.log` (the previous run's log is kept
@@ -135,6 +155,9 @@ shelf.rs       what the dock contains, in order                (pure)
 hotkeys.rs     the Windows-key shortcuts                      (pure)
 menubar/
   mod.rs       menu bar controller: readings, visibility, painting
+  panel.rs     the drop-down panels: glass, painting, clicks and drags
+  sheet.rs     what each panel contains and where             (pure)
+  calendar.rs  the month under the clock                      (pure)
   layout.rs    where the items go; the clock's date order     (pure)
   status.rs    network/sound/battery states and their icons   (pure)
   power.rs     sleep, restart, shut down: wording             (pure)
@@ -153,6 +176,7 @@ dock/
   autohide.rs  when the dock is on screen                      (pure)
   layout.rs    where the dock and its icons go                 (pure)
 render.rs      CPU canvas: premultiplied bitmap, shapes, blur  (pure)
+glass.rs       frosted glass behind the Apps window and panels (pure)
 geometry.rs    Point / Size / Rect                             (pure)
 platform/      everything that talks to Windows
   window.rs    the dock window, the message loop, `Event`
@@ -166,7 +190,9 @@ platform/      everything that talks to Windows
   drawer.rs    the Apps window; copying the screen behind it
   keyboard.rs  the keyboard hook behind the shortcuts
   menubar.rs   the menu bar window; reserving its screen strip
-  status.rs    network, sound, battery, clock and name readings
+  status.rs    clock, calendar and name readings
+  system.rs    network, sound, Wi-Fi, radios, brightness: read and set
+  panel.rs     the window the menu bar's panels drop down in
   session.rs   sleep, restart, shut down, lock, log out
   text.rs      text rendered to coverage masks via GDI
   autostart.rs the sign-in registration (HKCU Run value)
@@ -203,7 +229,8 @@ cargo test
 
 - Tray icons from other apps (Discord, Steam and the like); they live in
   Explorer's hidden taskbar
-- Mac-style drop-downs for Wi-Fi, sound and the clock (Windows' panels for now)
+- Notifications inside Andril (Windows only lets packaged apps read them)
+- Bluetooth device lists and Now Playing in Control Center
 - Dragging apps into, around and out of the dock
 - Magnification, hover labels, attention bounce
 - Tray icons, jump lists, window previews

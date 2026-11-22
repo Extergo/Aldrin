@@ -89,6 +89,8 @@ pub enum Event {
     Hotkey(Hotkey),
     /// Input to the menu bar, or news about the screen space it reserves.
     MenuBar(super::menubar::Input),
+    /// Input to a panel dropped down from the menu bar.
+    Panel(super::panel::Input),
 }
 
 /// Lets another thread wake the UI thread with [`Event::Background`].
