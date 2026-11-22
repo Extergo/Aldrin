@@ -84,6 +84,30 @@ pub fn send_mask() {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
+/// Presses `keys` in order and releases them in reverse, as one shortcut.
+/// Used to open Windows' own panels, such as Win+A for Quick Settings. The
+/// hook ignores these, like every key a program sends.
+pub fn send_shortcut(keys: &[u16]) {
+    let key = |code: u16, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(code),
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&code| key(code, Default::default()))
+        .chain(keys.iter().rev().map(|&code| key(code, KEYEVENTF_KEYUP)))
+        .collect();
+    // SAFETY: the vector of fully initialised INPUTs outlives the call and
+    // its element size is passed.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lParam points at a KBDLLHOOKSTRUCT that is

@@ -14,6 +14,11 @@ Usage: andril [COMMAND]
             Render the Apps window to an image (development aid)
   autostart on|off
             Start Andril automatically at sign-in, or stop doing so
+  menu-bar auto-hide|always-shown
+            Hide the menu bar until the pointer reaches the top edge, or
+            keep it on screen (the default)
+  preview-menubar FILE.bmp [--open] [APP NAME]
+            Render the menu bar to an image (development aid)
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +35,13 @@ pub enum Command {
         list: bool,
     },
     Autostart(bool),
+    MenuBar(crate::menubar::settings::Visibility),
+    PreviewMenuBar {
+        path: String,
+        app_name: String,
+        /// Draw the system menu highlighted, as when its menu is open.
+        open: bool,
+    },
     /// Internal: see `guardian.rs`.
     Guardian {
         process_id: u32,
@@ -64,6 +76,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 query: query.join(" "),
                 tab,
                 list,
+            })
+        }
+        ["menu-bar", setting] => crate::menubar::settings::Visibility::parse(setting)
+            .map(Command::MenuBar)
+            .ok_or_else(|| format!("menu-bar takes auto-hide or always-shown, not {setting}")),
+        ["preview-menubar", path, rest @ ..] => {
+            let name: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|arg| !arg.starts_with("--"))
+                .collect();
+            Ok(Command::PreviewMenuBar {
+                path: (*path).into(),
+                app_name: name.join(" "),
+                open: rest.contains(&"--open"),
             })
         }
         ["autostart", "on"] => Ok(Command::Autostart(true)),
@@ -131,6 +158,24 @@ mod tests {
         assert!(parse_str(&["preview-drawer", "out.bmp", "--tab=x"]).is_err());
         assert!(parse_str(&["preview-drawer"]).is_err());
         assert!(parse_str(&["launch-app", "one", "two"]).is_err());
+    }
+
+    #[test]
+    fn menu_bar_setting_and_preview() {
+        use crate::menubar::settings::Visibility;
+        assert_eq!(
+            parse_str(&["menu-bar", "auto-hide"]),
+            Ok(Command::MenuBar(Visibility::AutoHide))
+        );
+        assert!(parse_str(&["menu-bar", "sometimes"]).is_err());
+        assert_eq!(
+            parse_str(&["preview-menubar", "bar.bmp", "--open", "Google", "Chrome"]),
+            Ok(Command::PreviewMenuBar {
+                path: "bar.bmp".into(),
+                app_name: "Google Chrome".into(),
+                open: true,
+            })
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Keep this file boring. It should read as a table of "when X happens, tell
 //! Y"; anything with real logic belongs in the component it concerns.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::apps::{self, AppIdentity, AppList, ClickAction, WindowId};
@@ -11,10 +12,12 @@ use crate::guardian;
 use crate::hotkeys::Hotkey;
 use crate::launcher::{self, Launcher, Request};
 use crate::menu::{AppMenu, AppState, AppWindow, Command};
+use crate::menubar::power::Power;
+use crate::menubar::{self, Click, Item as BarItem, MenuBar};
 use crate::pins::Pins;
 use crate::platform::taskbar::Suppressor;
 use crate::platform::window::{Event, Handler, MenuEntry, Window};
-use crate::platform::{keyboard, monitor, overview, shell, toplevel};
+use crate::platform::{keyboard, monitor, overview, session, shell, status, toplevel};
 use crate::shelf::{self, Item};
 
 /// A slow heartbeat that re-asserts everything the event-driven paths are
@@ -29,6 +32,34 @@ const DRAWER_KEEP: u32 = 2;
 const DRAWER_REVEAL: u32 = 3;
 const DRAWER_HIDE: u32 = 4;
 
+const SYSTEM_ABOUT: u32 = 1;
+const SYSTEM_SETTINGS: u32 = 2;
+const SYSTEM_STORE: u32 = 3;
+const SYSTEM_FORCE_QUIT: u32 = 4;
+const SYSTEM_SLEEP: u32 = 5;
+const SYSTEM_RESTART: u32 = 6;
+const SYSTEM_SHUT_DOWN: u32 = 7;
+const SYSTEM_LOCK: u32 = 8;
+const SYSTEM_LOG_OUT: u32 = 9;
+
+const APP_HIDE: u32 = 1;
+const APP_HIDE_OTHERS: u32 = 2;
+const APP_SHOW_ALL: u32 = 3;
+const APP_QUIT: u32 = 4;
+
+// Virtual keys for the shortcuts that open Windows' own panels.
+const VK_LWIN: u16 = 0x5B;
+const VK_CONTROL: u16 = 0x11;
+const VK_A: u16 = 0x41;
+const VK_N: u16 = 0x4E;
+const VK_V: u16 = 0x56;
+
+/// The app whose name the menu bar shows.
+struct Frontmost {
+    key: String,
+    name: String,
+}
+
 pub struct App {
     window: Window,
     suppressor: Suppressor,
@@ -38,6 +69,13 @@ pub struct App {
     items: Vec<Item>,
     dock: Dock,
     launcher: Launcher,
+    menu_bar: MenuBar,
+    frontmost: Option<Frontmost>,
+    /// App names already worked out, by identity key.
+    names: HashMap<String, String>,
+    /// This program's own identity key, so its windows never count as
+    /// the frontmost app.
+    own_key: Option<String>,
 }
 
 impl App {
@@ -53,6 +91,12 @@ impl App {
             items: Vec::new(),
             dock: Dock::new(window, monitor::primary()),
             launcher: Launcher::new(window, monitor::primary()),
+            menu_bar: MenuBar::new(window, window.notifier(), monitor::primary()),
+            frontmost: None,
+            names: HashMap::new(),
+            own_key: std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().to_lowercase()),
         };
         app.refresh();
         window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
@@ -73,6 +117,60 @@ impl App {
             self.apps.note_activated(foreground);
         }
         self.refresh_dock();
+        self.refresh_frontmost();
+    }
+
+    /// Puts the frontmost app's name in the menu bar. Andril's own
+    /// windows (menus, the Apps window) leave the last name in place.
+    fn refresh_frontmost(&mut self) {
+        let Some(window) = toplevel::foreground() else {
+            return;
+        };
+        let identity = toplevel::identify(window);
+        if Some(&identity.key) == self.own_key.as_ref()
+            || self
+                .frontmost
+                .as_ref()
+                .is_some_and(|f| f.key == identity.key)
+        {
+            return;
+        }
+        let name = match self.names.get(&identity.key) {
+            Some(name) => name.clone(),
+            None => {
+                let name = self.app_name(&identity);
+                self.names.insert(identity.key.clone(), name.clone());
+                name
+            }
+        };
+        self.menu_bar.set_app_name(&name);
+        self.frontmost = Some(Frontmost {
+            key: identity.key,
+            name,
+        });
+    }
+
+    /// What to call an app: its name in the Apps window, else what its
+    /// program calls itself, else its file name.
+    fn app_name(&self, identity: &AppIdentity) -> String {
+        let executable = identity
+            .icon_sources
+            .iter()
+            .find(|source| source.to_ascii_lowercase().ends_with(".exe"));
+        if executable.is_some_and(|path| path.to_ascii_lowercase().ends_with("\\explorer.exe")) {
+            // The desktop and Explorer windows, as Finder on a Mac.
+            return "File Explorer".into();
+        }
+        self.launcher
+            .app_name(&identity.key)
+            .or_else(|| executable.and_then(|path| self.launcher.app_name(&path.to_lowercase())))
+            .or_else(|| executable.and_then(|path| status::describe_executable(path)))
+            .or_else(|| {
+                executable
+                    .and_then(|path| std::path::Path::new(path).file_stem())
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
     }
 
     fn refresh_dock(&mut self) {
@@ -245,6 +343,118 @@ impl App {
         self.launcher.refocus();
     }
 
+    /// A click in the menu bar. The menus are Andril's; the status items
+    /// open Windows' own panels for now.
+    fn menu_bar_click(&mut self, click: Click) {
+        log::info!("menu bar: {:?}", click.item);
+        match click.item {
+            BarItem::System => self.system_menu(click.anchor),
+            BarItem::App => self.frontmost_menu(click.anchor),
+            BarItem::Network => {
+                if !shell::open_location("ms-availablenetworks:") {
+                    keyboard::send_shortcut(&[VK_LWIN, VK_A]);
+                }
+            }
+            BarItem::Sound => keyboard::send_shortcut(&[VK_LWIN, VK_CONTROL, VK_V]),
+            BarItem::Battery | BarItem::ControlCenter => {
+                keyboard::send_shortcut(&[VK_LWIN, VK_A]);
+            }
+            BarItem::Clock => keyboard::send_shortcut(&[VK_LWIN, VK_N]),
+        }
+    }
+
+    /// The menu at the far left of the menu bar, in place of the Apple
+    /// menu.
+    fn system_menu(&mut self, anchor: crate::geometry::Point) {
+        let item = |id, label: &str| MenuEntry::Item {
+            id,
+            label: label.into(),
+            checked: false,
+        };
+        let entries = [
+            item(SYSTEM_ABOUT, "About This PC"),
+            MenuEntry::Separator,
+            item(SYSTEM_SETTINGS, "System Settings…"),
+            item(SYSTEM_STORE, "Microsoft Store…"),
+            MenuEntry::Separator,
+            item(SYSTEM_FORCE_QUIT, "Force Quit…"),
+            MenuEntry::Separator,
+            item(SYSTEM_SLEEP, "Sleep"),
+            item(SYSTEM_RESTART, "Restart…"),
+            item(SYSTEM_SHUT_DOWN, "Shut Down…"),
+            MenuEntry::Separator,
+            item(SYSTEM_LOCK, "Lock Screen"),
+            item(SYSTEM_LOG_OUT, &format!("Log Out {}…", status::user_name())),
+        ];
+        self.menu_bar.set_open(Some(BarItem::System));
+        let choice = self.window.popup_menu_below(&entries, anchor);
+        self.menu_bar.set_open(None);
+        let location = match choice {
+            Some(SYSTEM_ABOUT) => "ms-settings:about",
+            Some(SYSTEM_SETTINGS) => "ms-settings:",
+            Some(SYSTEM_STORE) => "ms-windows-store:",
+            Some(SYSTEM_FORCE_QUIT) => "taskmgr.exe",
+            _ => "",
+        };
+        if !location.is_empty() {
+            shell::open_location(location);
+            return;
+        }
+        let power = match choice {
+            Some(SYSTEM_SLEEP) => Power::Sleep,
+            Some(SYSTEM_RESTART) => Power::Restart,
+            Some(SYSTEM_SHUT_DOWN) => Power::ShutDown,
+            Some(SYSTEM_LOCK) => Power::Lock,
+            Some(SYSTEM_LOG_OUT) => Power::LogOut,
+            _ => return,
+        };
+        session::perform(power, self.menu_bar.dialog_owner());
+    }
+
+    /// The menu under the frontmost app's name.
+    fn frontmost_menu(&mut self, anchor: crate::geometry::Point) {
+        let Some(frontmost) = &self.frontmost else {
+            return;
+        };
+        let (key, name) = (frontmost.key.clone(), frontmost.name.clone());
+        let item = |id, label: String| MenuEntry::Item {
+            id,
+            label,
+            checked: false,
+        };
+        let entries = [
+            item(APP_HIDE, format!("Hide {name}")),
+            item(APP_HIDE_OTHERS, "Hide Others".into()),
+            item(APP_SHOW_ALL, "Show All".into()),
+            MenuEntry::Separator,
+            item(APP_QUIT, format!("Quit {name}")),
+        ];
+        self.menu_bar.set_open(Some(BarItem::App));
+        let choice = self.window.popup_menu_below(&entries, anchor);
+        self.menu_bar.set_open(None);
+        let windows = |frontmost: bool| -> Vec<WindowId> {
+            self.apps
+                .apps()
+                .iter()
+                .filter(|app| (app.identity.key == key) == frontmost)
+                .flat_map(|app| app.windows.iter().copied())
+                .collect()
+        };
+        match choice {
+            Some(APP_HIDE) => windows(true).into_iter().for_each(toplevel::minimize),
+            Some(APP_HIDE_OTHERS) => windows(false).into_iter().for_each(toplevel::minimize),
+            Some(APP_SHOW_ALL) => self
+                .apps
+                .apps()
+                .iter()
+                .flat_map(|app| app.windows.iter().copied())
+                .filter(|&window| toplevel::is_minimized(window))
+                .for_each(toplevel::restore_quietly),
+            Some(APP_QUIT) => windows(true).into_iter().for_each(toplevel::close),
+            _ => {}
+        }
+    }
+
     /// The menu for the dock itself.
     fn dock_menu(&mut self) {
         let entries = [MenuEntry::Item {
@@ -267,11 +477,15 @@ impl Handler for App {
                 relative,
             } => {
                 let screen = self.dock.monitor().bounds;
-                self.dock
-                    .on_pointer(Instant::now(), position, dy, relative, || {
-                        toplevel::foreground_is_fullscreen(screen)
-                    });
+                let now = Instant::now();
+                self.dock.on_pointer(now, position, dy, relative, || {
+                    toplevel::foreground_is_fullscreen(screen)
+                });
+                self.menu_bar.on_pointer(now, position, dy, relative, || {
+                    toplevel::foreground_is_fullscreen(screen)
+                });
             }
+            Event::Timer(menubar::ANIMATION_TIMER) => self.menu_bar.on_tick(Instant::now()),
             Event::Timer(dock::ANIMATION_TIMER) => self.dock.on_tick(Instant::now()),
             Event::Timer(id @ (launcher::ANIMATION_TIMER | launcher::CARET_TIMER)) => {
                 self.launcher.on_timer(id, Instant::now());
@@ -279,6 +493,7 @@ impl Handler for App {
             Event::Timer(RECONCILE_TIMER) => {
                 self.suppressor.enforce();
                 self.refresh();
+                self.menu_bar.tick();
             }
             Event::Timer(_) => {}
             Event::WindowsChanged => self.refresh(),
@@ -294,11 +509,20 @@ impl Handler for App {
                     self.drawer_menu(request);
                 }
             }
-            Event::Background => self.launcher.on_background(),
+            Event::Background => {
+                self.launcher.on_background();
+                self.menu_bar.on_background();
+            }
+            Event::MenuBar(input) => {
+                if let Some(click) = self.menu_bar.on_input(input) {
+                    self.menu_bar_click(click);
+                }
+            }
             Event::Hotkey(hotkey) => self.hotkey(hotkey),
             Event::DisplayChanged => {
                 self.dock.set_monitor(monitor::primary());
                 self.launcher.set_monitor(monitor::primary());
+                self.menu_bar.set_monitor(monitor::primary());
                 self.suppressor.enforce();
             }
             Event::TaskbarCreated => self.suppressor.enforce(),

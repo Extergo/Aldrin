@@ -87,6 +87,8 @@ pub enum Event {
     Background,
     /// The user pressed one of Andril's system-wide shortcuts.
     Hotkey(Hotkey),
+    /// Input to the menu bar, or news about the screen space it reserves.
+    MenuBar(super::menubar::Input),
 }
 
 /// Lets another thread wake the UI thread with [`Event::Background`].
@@ -158,6 +160,10 @@ impl Window {
         };
     }
 
+    pub(super) fn from_hwnd(window: HWND) -> Self {
+        Self(window)
+    }
+
     pub(super) fn raw(&self) -> isize {
         self.0.0 as isize
     }
@@ -169,67 +175,7 @@ impl Window {
 
     /// Replaces the window's contents and puts its top-left at `origin`.
     pub fn present(&self, bitmap: &Bitmap, origin: Point) -> Result<()> {
-        let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // Negative height: rows are top-down, like `Bitmap`.
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-            ..Default::default()
-        };
-
-        // SAFETY: the DIB section is created with exactly the bitmap's
-        // dimensions, so copying `pixels().len()` u32s fits. Every GDI object
-        // created here is released before returning, on both paths.
-        unsafe {
-            let screen = GetDC(None);
-            let memory = CreateCompatibleDC(Some(screen));
-            let mut bits = std::ptr::null_mut();
-            let result = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-                .and_then(|section| {
-                    std::ptr::copy_nonoverlapping(
-                        bitmap.pixels().as_ptr(),
-                        bits.cast::<u32>(),
-                        bitmap.pixels().len(),
-                    );
-                    let previous = SelectObject(memory, section.into());
-                    let result = UpdateLayeredWindow(
-                        self.0,
-                        Some(screen),
-                        Some(&POINT {
-                            x: origin.x,
-                            y: origin.y,
-                        }),
-                        Some(&SIZE {
-                            cx: width,
-                            cy: height,
-                        }),
-                        Some(memory),
-                        Some(&POINT::default()),
-                        COLORREF(0),
-                        Some(&blend),
-                        ULW_ALPHA,
-                    );
-                    SelectObject(memory, previous);
-                    let _ = DeleteObject(section.into());
-                    result
-                });
-            let _ = DeleteDC(memory);
-            ReleaseDC(None, screen);
-            result
-        }
+        update_layered(self.0, bitmap, origin, 1.0)
     }
 
     /// Moves the window without touching its contents.
@@ -290,7 +236,19 @@ impl Window {
         // SAFETY: pointer is a live output parameter for the cursor position.
         unsafe { GetCursorPos(&mut pointer) }.ok()?;
         let anchor = Point::new(pointer.x, pointer.y);
-        match super::popup::show(self.0, entries, anchor) {
+        match super::popup::show_at(self.0, entries, anchor, super::popup::Hang::Above) {
+            Ok(choice) => choice,
+            Err(error) => {
+                log::warn!("could not style popup menu: {error}");
+                self.native_popup_menu(entries, anchor)
+            }
+        }
+    }
+
+    /// Shows a menu hanging from `anchor` (its top-left corner, in screen
+    /// pixels), as menus drop from the menu bar, and waits for a choice.
+    pub fn popup_menu_below(&self, entries: &[MenuEntry], anchor: Point) -> Option<u32> {
+        match super::popup::show_at(self.0, entries, anchor, super::popup::Hang::Below) {
             Ok(choice) => choice,
             Err(error) => {
                 log::warn!("could not style popup menu: {error}");
@@ -324,6 +282,77 @@ impl Window {
     pub fn close(&self) {
         // SAFETY: posts a message to our own window.
         let _ = unsafe { PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Replaces a layered window's contents (premultiplied alpha), puts its
+/// top-left at `origin`, and sets its overall opacity (0.0 to 1.0).
+pub(super) fn update_layered(
+    window: HWND,
+    bitmap: &Bitmap,
+    origin: Point,
+    opacity: f32,
+) -> Result<()> {
+    let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative height: rows are top-down, like `Bitmap`.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+        ..Default::default()
+    };
+
+    // SAFETY: the DIB section is created with exactly the bitmap's
+    // dimensions, so copying `pixels().len()` u32s fits. Every GDI object
+    // created here is released before returning, on both paths.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        let result = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            .and_then(|section| {
+                std::ptr::copy_nonoverlapping(
+                    bitmap.pixels().as_ptr(),
+                    bits.cast::<u32>(),
+                    bitmap.pixels().len(),
+                );
+                let previous = SelectObject(memory, section.into());
+                let result = UpdateLayeredWindow(
+                    window,
+                    Some(screen),
+                    Some(&POINT {
+                        x: origin.x,
+                        y: origin.y,
+                    }),
+                    Some(&SIZE {
+                        cx: width,
+                        cy: height,
+                    }),
+                    Some(memory),
+                    Some(&POINT::default()),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+                SelectObject(memory, previous);
+                let _ = DeleteObject(section.into());
+                result
+            });
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        result
     }
 }
 

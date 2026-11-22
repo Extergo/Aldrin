@@ -184,6 +184,20 @@ impl Launcher {
     }
 
     /// False if the window could not be created.
+    /// The name of the installed app behind `key` (a dock identity key or
+    /// an executable path), as listed in the Apps window.
+    pub fn app_name(&self, key: &str) -> Option<String> {
+        self.apps
+            .iter()
+            .find(|entry| catalog::dock_identity(entry).key == key)
+            .or_else(|| {
+                self.apps
+                    .iter()
+                    .find(|entry| entry.target.eq_ignore_ascii_case(key))
+            })
+            .map(|entry| entry.name.clone())
+    }
+
     pub fn is_available(&self) -> bool {
         self.drawer.is_some()
     }

@@ -16,6 +16,7 @@ mod hotkeys;
 mod launcher;
 mod logging;
 mod menu;
+mod menubar;
 mod pins;
 #[allow(unsafe_code)]
 mod platform;
@@ -59,6 +60,18 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Command::MenuBar(visibility)) => match menubar::settings::save(visibility) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("could not change the menu bar setting: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(Command::PreviewMenuBar {
+            path,
+            app_name,
+            open,
+        }) => preview_menu_bar(&path, &app_name, open),
         Ok(Command::Guardian {
             process_id,
             auto_hide,
@@ -112,6 +125,21 @@ fn preview_drawer(path: &str, query: &str, tab: usize, list: bool) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("could not render the drawer: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn preview_menu_bar(path: &str, app_name: &str, open: bool) -> ExitCode {
+    platform::process::init();
+    let open = open.then_some(menubar::Item::System);
+    let result = menubar::preview(app_name, open)
+        .ok_or_else(|| "no fonts".to_string())
+        .and_then(|frame| std::fs::write(path, frame.to_bmp()).map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("could not render the menu bar: {error}");
             ExitCode::FAILURE
         }
     }

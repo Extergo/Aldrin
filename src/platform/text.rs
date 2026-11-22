@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     FW_NORMAL, GetTextExtentPoint32W, GetTextMetricsW, HDC, HFONT, OUT_DEFAULT_PRECIS,
     SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::render::Mask;
 
@@ -27,6 +27,16 @@ pub struct Font {
 impl Font {
     /// The system UI face at `pixel_size` pixels per em.
     pub fn new(pixel_size: i32, weight: i32) -> Option<Self> {
+        Self::with_face(w!("Segoe UI Variable Text"), pixel_size, weight)
+    }
+
+    /// The icon font Windows 11 draws its own taskbar with; each icon is
+    /// one character (see `menubar::status`).
+    pub fn icons(pixel_size: i32) -> Option<Self> {
+        Self::with_face(w!("Segoe Fluent Icons"), pixel_size, FW_NORMAL.0 as i32)
+    }
+
+    fn with_face(face: PCWSTR, pixel_size: i32, weight: i32) -> Option<Self> {
         // SAFETY: the DC and font are created here and owned by the value,
         // which deletes them on drop. GDI substitutes a similar face if the
         // named one is missing.
@@ -45,7 +55,7 @@ impl Font {
                 CLIP_DEFAULT_PRECIS,
                 ANTIALIASED_QUALITY,
                 DEFAULT_PITCH.0 as u32,
-                w!("Segoe UI Variable Text"),
+                face,
             );
             if font.is_invalid() {
                 return None;

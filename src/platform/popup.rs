@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HMENU, InsertMenuItemW, IsWindowVisible, LWA_ALPHA, MENUINFO, MENUITEMINFOW, MFS_CHECKED,
     MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
     MIIM_SUBMENU, MIM_BACKGROUND, SetForegroundWindow, SetLayeredWindowAttributes, SetMenuInfo,
-    SetWindowLongW, TPM_BOTTOMALIGN, TPM_NOANIMATION, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    SetWindowLongW, TPM_BOTTOMALIGN, TPM_NOANIMATION, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN,
     TrackPopupMenu, WS_EX_LAYERED,
 };
 use windows::core::{BOOL, PWSTR, Result, w};
@@ -274,7 +274,25 @@ impl Drop for Menu {
     }
 }
 
-pub(super) fn show(owner: HWND, entries: &[MenuEntry], anchor: Point) -> Result<Option<u32>> {
+/// Which way a menu opens from its anchor point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hang {
+    /// Upwards, from the dock.
+    Above,
+    /// Downwards, from the menu bar.
+    Below,
+}
+
+pub(super) fn show_at(
+    owner: HWND,
+    entries: &[MenuEntry],
+    anchor: Point,
+    hang: Hang,
+) -> Result<Option<u32>> {
+    let vertical = match hang {
+        Hang::Above => TPM_BOTTOMALIGN,
+        Hang::Below => TPM_TOPALIGN,
+    };
     let mut style = Style::new(owner);
     let menu = style.menu(entries)?;
     STYLE.with(|slot| slot.replace(Some(style)));
@@ -283,7 +301,7 @@ pub(super) fn show(owner: HWND, entries: &[MenuEntry], anchor: Point) -> Result<
         let _ = SetForegroundWindow(owner);
         TrackPopupMenu(
             menu.0,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NOANIMATION,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | vertical | TPM_NOANIMATION,
             anchor.x,
             anchor.y,
             None,

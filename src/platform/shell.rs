@@ -58,6 +58,16 @@ pub fn launch(sources: &[String]) {
     }
 }
 
+/// Opens a program, a document, or a link such as `ms-settings:` with
+/// whatever Windows has registered for it.
+pub fn open_location(location: &str) -> bool {
+    let opened = open(location, None);
+    if !opened {
+        log::warn!("could not open {location}");
+    }
+    opened
+}
+
 /// Apps with an explicit command for opening a new window.
 pub fn new_window_executable(sources: &[String]) -> Option<&str> {
     sources.iter().find_map(|source| {

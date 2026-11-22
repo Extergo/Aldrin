@@ -28,6 +28,31 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
 
 Kept apps are saved in `%APPDATA%\Andril\pins.txt`.
 
+## The menu bar
+
+What the taskbar showed that the dock does not, in a strip along the top
+of the screen as on macOS.
+
+- **Left:** the system menu (the dotted mark) with About This PC, System
+  Settings, Microsoft Store, Force Quit (Task Manager), Sleep, Restart,
+  Shut Down, Lock Screen and Log Out. Restart, Shut Down and Log Out ask
+  first and go ahead on their own after 60 seconds, as macOS does. Next to
+  it, the frontmost app's name, with Hide, Hide Others, Show All and Quit.
+- **Right:** network, sound, battery (on PCs that have one), Control
+  Center, and the date and time in your language and 12/24-hour format.
+  Clicking them opens Windows' own panels: the network icon the Wi-Fi
+  list, sound the output picker (Win+Ctrl+V), battery and Control Center
+  Quick Settings (Win+A), and the clock the notifications and calendar
+  (Win+N).
+- It reserves its strip like the taskbar did, so maximised windows stop
+  below it, and it gets out of the way of full-screen apps.
+- `andril menu-bar auto-hide` hides it until the pointer pushes into the
+  top edge, like the dock; `andril menu-bar always-shown` brings it back
+  (the default). The choice is kept in `%APPDATA%\Andril\menu-bar.txt`.
+
+Network, sound and battery are read once a second on a background thread;
+the menu bar is only redrawn when something it shows changes.
+
 ## The Apps window
 
 Every installed app, searchable, modelled on the Apps view of Spotlight in
@@ -75,6 +100,7 @@ cargo run -- catalog                 # name, app ID, target; tab-separated
 cargo run -- catalog visual studio
 cargo run -- launch-app Chrome
 cargo run -- preview-drawer out.bmp --tab=2 --list vis   # render a frame
+cargo run -- preview-menubar bar.bmp --open Google Chrome
 ```
 
 Logs are in `%LOCALAPPDATA%\Andril\andril.log` (the previous run's log is kept
@@ -107,6 +133,12 @@ app.rs         owns every component; routes events to them
 apps.rs        which windows are apps, how they group, clicks  (pure)
 shelf.rs       what the dock contains, in order                (pure)
 hotkeys.rs     the Windows-key shortcuts                      (pure)
+menubar/
+  mod.rs       menu bar controller: readings, visibility, painting
+  layout.rs    where the items go; the clock's date order     (pure)
+  status.rs    network/sound/battery states and their icons   (pure)
+  power.rs     sleep, restart, shut down: wording             (pure)
+  settings.rs  always shown or auto-hide
 launcher/
   mod.rs       Apps window controller: state, input, loading
   catalog.rs   which entries are apps; dock identities        (pure)
@@ -133,6 +165,9 @@ platform/      everything that talks to Windows
   catalog.rs   the registered app list; launching an entry
   drawer.rs    the Apps window; copying the screen behind it
   keyboard.rs  the keyboard hook behind the shortcuts
+  menubar.rs   the menu bar window; reserving its screen strip
+  status.rs    network, sound, battery, clock and name readings
+  session.rs   sleep, restart, shut down, lock, log out
   text.rs      text rendered to coverage masks via GDI
   autostart.rs the sign-in registration (HKCU Run value)
 guardian.rs    restores the taskbar if the main process dies
@@ -166,7 +201,10 @@ cargo test
 
 ## Not built yet
 
-- The top-right status surface: clock, volume, battery, network, notifications
+- Tray icons from other apps (Discord, Steam and the like); they live in
+  Explorer's hidden taskbar
+- Mac-style drop-downs for Wi-Fi, sound and the clock (Windows' panels for now)
+- Dragging apps into, around and out of the dock
 - Magnification, hover labels, attention bounce
 - Tray icons, jump lists, window previews
 - Multiple monitors (the dock lives on the primary display)

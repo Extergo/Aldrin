@@ -5,7 +5,7 @@
 //! dock is on screen), plus painting. What the dock *contains* is decided
 //! elsewhere and handed in as [`shelf::Item`]s.
 
-mod autohide;
+pub mod autohide;
 mod layout;
 
 use std::collections::HashMap;

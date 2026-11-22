@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -157,49 +157,8 @@ impl Drawer {
     /// Replaces the window's contents (premultiplied alpha), puts its
     /// top-left at `origin`, and sets its overall opacity (0.0 to 1.0).
     pub fn present(&self, bitmap: &Bitmap, origin: Point, opacity: f32) {
-        let (width, height) = (bitmap.width() as i32, bitmap.height() as i32);
-        let info = dib_header(width, height);
-        let blend = blend(opacity);
-        // SAFETY: the DIB section has exactly the bitmap's dimensions, so
-        // copying `pixels().len()` u32s fits. Every GDI object created here
-        // is released before returning.
-        unsafe {
-            let screen = GetDC(None);
-            let memory = CreateCompatibleDC(Some(screen));
-            let mut bits = std::ptr::null_mut();
-            if let Ok(section) =
-                CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                std::ptr::copy_nonoverlapping(
-                    bitmap.pixels().as_ptr(),
-                    bits.cast::<u32>(),
-                    bitmap.pixels().len(),
-                );
-                let previous = SelectObject(memory, section.into());
-                if let Err(error) = UpdateLayeredWindow(
-                    self.0,
-                    Some(screen),
-                    Some(&POINT {
-                        x: origin.x,
-                        y: origin.y,
-                    }),
-                    Some(&SIZE {
-                        cx: width,
-                        cy: height,
-                    }),
-                    Some(memory),
-                    Some(&POINT::default()),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                ) {
-                    log::warn!("could not draw the Apps window: {error}");
-                }
-                SelectObject(memory, previous);
-                let _ = DeleteObject(section.into());
-            }
-            let _ = DeleteDC(memory);
-            ReleaseDC(None, screen);
+        if let Err(error) = super::window::update_layered(self.0, bitmap, origin, opacity) {
+            log::warn!("could not draw the Apps window: {error}");
         }
     }
 
