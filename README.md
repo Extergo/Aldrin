@@ -44,7 +44,12 @@ of the screen as on macOS.
   - **Control Center:** Wi-Fi (or Ethernet) and Bluetooth, with round
     buttons that switch the radios on and off; Display and Sound sliders.
     The Display slider changes the monitor's own brightness over DDC/CI
-    and appears only for displays that support it. Clicking the Sound
+    and appears only for displays that support it. In HDR, where monitors
+    lock their own brightness, it greys out ("SDR brightness not
+    available") and an HDR Brightness slider appears under it, setting
+    Windows' SDR content brightness (80 to 480 nits, as in Settings >
+    Display > HDR). Windows only documents reading that value; changing
+    it uses the same undocumented call Settings makes. Clicking the Sound
     module opens the Sound panel.
   - **Sound:** a volume slider and the output devices, the default one
     highlighted. Windows offers no public way to change the default

@@ -22,6 +22,8 @@ const RED: Color = Color::rgba(255, 69, 58, 255);
 const TRACK: Color = Color::rgba(255, 255, 255, 38);
 const FILL: Color = Color::rgba(255, 255, 255, 235);
 const ON_FILL: Color = Color::rgba(0, 0, 0, 150);
+const FILL_DISABLED: Color = Color::rgba(255, 255, 255, 70);
+const ON_FILL_DISABLED: Color = Color::rgba(0, 0, 0, 90);
 const SWITCH_OFF: Color = Color::rgba(255, 255, 255, 50);
 
 const ESCAPE: u16 = 0x1B;
@@ -207,8 +209,9 @@ impl Panel {
                 let hit = self.sheet.hit(point);
                 self.pressed = hit;
                 if let Some(index) = hit
-                    && let Some(action @ (Action::Volume | Action::Brightness)) =
-                        self.sheet.widgets[index].action
+                    && let Some(
+                        action @ (Action::Volume | Action::Brightness | Action::HdrBrightness),
+                    ) = self.sheet.widgets[index].action
                 {
                     self.dragging = true;
                     return self.slide(index, action, point.x);
@@ -273,13 +276,17 @@ impl Panel {
         self.rebuild_sheet();
         self.paint();
         let mut effects = Vec::new();
-        if action == Action::Volume {
-            if self.status.sound.is_some_and(|sound| sound.muted) && value > 0.0 {
-                effects.push(Effect::Command(Command::SetMuted(false)));
+        match action {
+            Action::Volume => {
+                if self.status.sound.is_some_and(|sound| sound.muted) && value > 0.0 {
+                    effects.push(Effect::Command(Command::SetMuted(false)));
+                }
+                effects.push(Effect::Command(Command::SetVolume(value)));
             }
-            effects.push(Effect::Command(Command::SetVolume(value)));
-        } else {
-            effects.push(Effect::Command(Command::SetBrightness(value)));
+            Action::HdrBrightness => {
+                effects.push(Effect::Command(Command::SetHdrBrightness(value)));
+            }
+            _ => effects.push(Effect::Command(Command::SetBrightness(value))),
         }
         effects
     }
@@ -323,7 +330,7 @@ impl Panel {
             Action::JoinNew => self.then_close(Effect::Open("ms-availablenetworks:")),
             Action::Settings(page) => self.then_close(Effect::Open(page)),
             Action::Notifications => self.then_close(Effect::Notifications),
-            Action::Volume | Action::Brightness => Vec::new(),
+            Action::Volume | Action::Brightness | Action::HdrBrightness => Vec::new(),
         }
     }
 
@@ -365,6 +372,9 @@ impl Panel {
                 }
             }
             Some((Action::Brightness, value)) => status.brightness = Some(value),
+            Some((Action::HdrBrightness, value)) if status.hdr_brightness.is_some() => {
+                status.hdr_brightness = Some(value);
+            }
             _ => {}
         }
         let sheet = Sheet::build(kind, &status, today, self.scale);
@@ -632,18 +642,27 @@ impl Painter<'_> {
                     DIM,
                 );
             }
-            Look::Slider { value, glyph } => {
+            Look::Slider {
+                value,
+                glyph,
+                enabled,
+            } => {
+                let (fill, on_fill) = if *enabled {
+                    (FILL, ON_FILL)
+                } else {
+                    (FILL_DISABLED, ON_FILL_DISABLED)
+                };
                 let radius = h / 2.0;
                 canvas.fill_rounded_rect(left, top, w, h, radius, TRACK);
                 let filled = (w * value.clamp(0.0, 1.0)).max(h);
-                canvas.fill_rounded_rect(left, top, filled, h, radius, FILL);
+                canvas.fill_rounded_rect(left, top, filled, h, radius, fill);
                 let icon = Rect::new(rect.left, rect.top, rect.left + rect.height(), rect.bottom);
                 self.centred(
                     canvas,
                     &fonts.small_icons,
                     &glyph.to_string(),
                     icon,
-                    ON_FILL,
+                    on_fill,
                 );
             }
             Look::Row {

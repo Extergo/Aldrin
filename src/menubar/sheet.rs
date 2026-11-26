@@ -28,6 +28,8 @@ pub enum Action {
     /// A slider; its value comes from where the pointer is.
     Volume,
     Brightness,
+    /// SDR content brightness, while the display is in HDR.
+    HdrBrightness,
     /// Replace this panel with another, as Control Center's modules do.
     Show(Kind),
     /// Join the Wi-Fi network at this index of the readings' list.
@@ -66,6 +68,8 @@ pub enum Look {
     Slider {
         value: f32,
         glyph: char,
+        /// Greyed out when off.
+        enabled: bool,
     },
     /// A menu row, highlighted under the pointer.
     Row {
@@ -256,9 +260,19 @@ impl Builder {
         self.y = rect.bottom;
     }
 
-    fn slider(&mut self, value: f32, glyph: char, action: Action, left: i32, right: i32) {
+    /// A slider; greyed out and inert without an action.
+    fn slider(&mut self, value: f32, glyph: char, action: Option<Action>, left: i32, right: i32) {
         let rect = Rect::new(left, self.y, right, self.y + self.px(size::SLIDER));
-        self.push(rect, Look::Slider { value, glyph }, Some(action));
+        let enabled = action.is_some();
+        self.push(
+            rect,
+            Look::Slider {
+                value,
+                glyph,
+                enabled,
+            },
+            action,
+        );
         self.y = rect.bottom;
     }
 
@@ -374,12 +388,14 @@ impl Builder {
         }
         self.y = tile.bottom + pad;
 
-        // Display, then Sound: a heading and a slider each.
+        // Display, then Sound: a heading and a slider each. A note at the
+        // heading's right says why a slider is greyed out.
         let module = |builder: &mut Self,
                       title: &str,
+                      note: Option<&str>,
                       value: f32,
                       glyph: char,
-                      action: Action,
+                      action: Option<Action>,
                       more: Option<Action>| {
             let top = builder.y;
             let heading = Rect::new(
@@ -392,19 +408,49 @@ impl Builder {
             let tile = Rect::new(left, top, right, top + height);
             builder.push(tile, Look::Tile, more);
             builder.push(heading, Look::Title(title.into()), None);
+            if let Some(note) = note {
+                builder.push(heading, Look::Value(note.into()), None);
+            }
             builder.y = top + builder.px(30.0);
             builder.slider(value, glyph, action, left + tile_pad, right - tile_pad);
             builder.y = tile.bottom + pad;
         };
-        if let Some(brightness) = status.brightness {
-            module(
-                self,
-                "Display",
-                brightness,
-                glyph::BRIGHTNESS,
-                Action::Brightness,
-                None,
-            );
+        match status.hdr_brightness {
+            // In HDR the monitor locks its own brightness; Windows' SDR
+            // content brightness takes over.
+            Some(hdr) => {
+                module(
+                    self,
+                    "Display",
+                    Some("SDR brightness not available"),
+                    status.brightness.unwrap_or(0.0),
+                    glyph::BRIGHTNESS,
+                    None,
+                    None,
+                );
+                module(
+                    self,
+                    "HDR Brightness",
+                    None,
+                    hdr,
+                    glyph::BRIGHTNESS,
+                    Some(Action::HdrBrightness),
+                    None,
+                );
+            }
+            None => {
+                if let Some(brightness) = status.brightness {
+                    module(
+                        self,
+                        "Display",
+                        None,
+                        brightness,
+                        glyph::BRIGHTNESS,
+                        Some(Action::Brightness),
+                        None,
+                    );
+                }
+            }
         }
         if let Some(sound) = status.sound {
             let glyph = if sound.muted {
@@ -416,9 +462,10 @@ impl Builder {
             module(
                 self,
                 "Sound",
+                None,
                 value,
                 glyph,
-                Action::Volume,
+                Some(Action::Volume),
                 Some(Action::Show(Kind::Sound)),
             );
         }
@@ -437,7 +484,7 @@ impl Builder {
                 glyph::SPEAKER
             };
             let value = if sound.muted { 0.0 } else { sound.level };
-            self.slider(value, glyph, Action::Volume, left, right);
+            self.slider(value, glyph, Some(Action::Volume), left, right);
             self.gap(6.0);
         }
         if !status.outputs.is_empty() {
@@ -651,7 +698,9 @@ mod tests {
             }],
             location_denied: false,
         });
-        for status in [desktop(), laptop] {
+        let mut hdr = desktop();
+        hdr.hdr_brightness = Some(0.5);
+        for status in [desktop(), laptop, hdr] {
             for kind in [
                 Kind::ControlCenter,
                 Kind::Network,
@@ -693,6 +742,57 @@ mod tests {
                 .widgets
                 .iter()
                 .any(|w| matches!(&w.look, Look::Named { title, .. } if title == "Ethernet"))
+        );
+    }
+
+    fn sliders(sheet: &Sheet) -> Vec<(Option<Action>, bool)> {
+        sheet
+            .widgets
+            .iter()
+            .filter_map(|w| match w.look {
+                Look::Slider { enabled, .. } => Some((w.action, enabled)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_hdr_the_display_slider_greys_out_and_hdr_brightness_appears_below() {
+        let mut hdr = desktop();
+        hdr.hdr_brightness = Some(0.25);
+        let sheet = Sheet::build(Kind::ControlCenter, &hdr, &today(), 1.0);
+        assert_eq!(
+            sliders(&sheet),
+            [
+                (None, false),
+                (Some(Action::HdrBrightness), true),
+                (Some(Action::Volume), true)
+            ]
+        );
+        let texts: Vec<_> = sheet
+            .widgets
+            .iter()
+            .filter_map(|w| match &w.look {
+                Look::Title(text) | Look::Value(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.starts_with(&["Display", "SDR brightness not available", "HDR Brightness"]));
+        // Even a display without DDC/CI keeps its greyed-out slider in HDR.
+        hdr.brightness = None;
+        let sheet = Sheet::build(Kind::ControlCenter, &hdr, &today(), 1.0);
+        assert_eq!(sliders(&sheet)[0], (None, false));
+    }
+
+    #[test]
+    fn in_sdr_there_is_no_hdr_brightness() {
+        let sheet = Sheet::build(Kind::ControlCenter, &desktop(), &today(), 1.0);
+        assert_eq!(
+            sliders(&sheet),
+            [
+                (Some(Action::Brightness), true),
+                (Some(Action::Volume), true)
+            ]
         );
     }
 

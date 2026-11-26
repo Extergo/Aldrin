@@ -1,5 +1,6 @@
 //! Reading and changing what the menu bar's panels show: network, sound,
-//! battery, Wi-Fi networks, Bluetooth, display brightness.
+//! battery, Wi-Fi networks, Bluetooth, display brightness, and SDR content
+//! brightness while the display is in HDR.
 //!
 //! One background thread does all of it, because several of these are
 //! calls into system services and monitor brightness is a conversation
@@ -132,6 +133,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
             (a, b),
             (Command::SetVolume(_), Command::SetVolume(_))
                 | (Command::SetBrightness(_), Command::SetBrightness(_))
+                | (Command::SetHdrBrightness(_), Command::SetHdrBrightness(_))
         )
     };
     let mut kept: Vec<Command> = Vec::new();
@@ -211,6 +213,7 @@ impl System {
             wifi,
             bluetooth: radio_on(self.bluetooth_radio.as_ref()),
             brightness: self.brightness,
+            hdr_brightness: hdr::get(),
         }
     }
 
@@ -236,6 +239,7 @@ impl System {
                 }
                 set.then_some(())
             }
+            Command::SetHdrBrightness(level) => hdr::set(*level).then_some(()),
             Command::SetWifi(on) => set_radio(self.wifi_radio.as_ref(), *on),
             Command::SetBluetooth(on) => set_radio(self.bluetooth_radio.as_ref(), *on),
             Command::Join(profile) => self.join(profile),
@@ -567,9 +571,198 @@ mod brightness {
     }
 }
 
+/// SDR content brightness: how bright ordinary content is while the
+/// display is in HDR, the slider under Settings > Display > HDR. In HDR the
+/// monitor shows absolute brightness and usually locks its own control, so
+/// this is the brightness there is.
+///
+/// Reading it is documented. Changing it is not: Settings does it through
+/// `DisplayConfigSetDeviceInfo` with a private request type, the same one
+/// open-source brightness tools use. If a Windows update changes that, the
+/// call fails and the slider snaps back to Windows' value.
+mod hdr {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    use windows::Win32::Foundation::{ERROR_SUCCESS, LUID, POINT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint,
+    };
+
+    /// Windows' range, in thousandths of 80 nits: 80 to 480 nits, the ends
+    /// of the Settings slider.
+    const LOWEST: u32 = 1000;
+    const HIGHEST: u32 = 6000;
+
+    /// The request type Settings sets SDR white with.
+    const SET_SDR_WHITE_LEVEL: DISPLAYCONFIG_DEVICE_INFO_TYPE =
+        DISPLAYCONFIG_DEVICE_INFO_TYPE(0xFFFF_FFEE_u32 as i32);
+
+    #[repr(C)]
+    struct SetSdrWhiteLevel {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        level: u32,
+        /// 1 keeps the value, as Settings does when its slider is let go.
+        final_value: u8,
+    }
+
+    fn header<T>(
+        kind: DISPLAYCONFIG_DEVICE_INFO_TYPE,
+        adapter: LUID,
+        id: u32,
+    ) -> DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: kind,
+            size: size_of::<T>() as u32,
+            adapterId: adapter,
+            id,
+        }
+    }
+
+    /// The display targets showing the primary display: one, or several
+    /// when it is mirrored.
+    fn primary_targets() -> Vec<(LUID, u32)> {
+        // SAFETY: every out-parameter is a live local of the right type and
+        // size; the arrays are sized from Windows' own counts and trimmed to
+        // what it filled in.
+        unsafe {
+            let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if !GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+                return Vec::new();
+            }
+            let (mut path_count, mut mode_count) = (0, 0);
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+                != ERROR_SUCCESS
+            {
+                return Vec::new();
+            }
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+            if QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            ) != ERROR_SUCCESS
+            {
+                return Vec::new();
+            }
+            paths.truncate(path_count as usize);
+            paths
+                .iter()
+                .filter(|path| {
+                    let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                        header: header::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(
+                            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                            path.sourceInfo.adapterId,
+                            path.sourceInfo.id,
+                        ),
+                        ..Default::default()
+                    };
+                    DisplayConfigGetDeviceInfo(&mut source.header) == 0
+                        && source.viewGdiDeviceName == info.szDevice
+                })
+                .map(|path| (path.targetInfo.adapterId, path.targetInfo.id))
+                .collect()
+        }
+    }
+
+    /// In HDR, as opposed to SDR or wide colour on an SDR display.
+    fn in_hdr(adapter: LUID, id: u32) -> bool {
+        let mut info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+            header: header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
+                DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                adapter,
+                id,
+            ),
+            ..Default::default()
+        };
+        // SAFETY: the packet is a live local whose header gives its size.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } != 0 {
+            return false;
+        }
+        // SAFETY: the union is a plain u32 of flags either way.
+        let flags = unsafe { info.Anonymous.value };
+        // Bit 1: advanced colour enabled; bit 2: wide colour enforced, which
+        // is advanced colour on an SDR display.
+        flags & 0b10 != 0 && flags & 0b100 == 0
+    }
+
+    fn white_level(adapter: LUID, id: u32) -> Option<u32> {
+        let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+            header: header::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(
+                DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                adapter,
+                id,
+            ),
+            SDRWhiteLevel: 0,
+        };
+        // SAFETY: as above.
+        (unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0)
+            .then_some(white.SDRWhiteLevel)
+    }
+
+    /// The primary display's SDR content brightness from 0.0 to 1.0 while
+    /// it is in HDR; `None` in SDR.
+    pub fn get() -> Option<f32> {
+        let (adapter, id) = primary_targets()
+            .into_iter()
+            .find(|&(adapter, id)| in_hdr(adapter, id))?;
+        white_level(adapter, id).map(to_slider)
+    }
+
+    pub fn set(value: f32) -> bool {
+        let level = from_slider(value);
+        let mut any = false;
+        for (adapter, id) in primary_targets() {
+            if !in_hdr(adapter, id) {
+                continue;
+            }
+            let packet = SetSdrWhiteLevel {
+                header: header::<SetSdrWhiteLevel>(SET_SDR_WHITE_LEVEL, adapter, id),
+                level,
+                final_value: 1,
+            };
+            // SAFETY: the packet is a live local whose header gives its size.
+            any |= unsafe { DisplayConfigSetDeviceInfo(&packet.header) } == 0;
+        }
+        any
+    }
+
+    pub(super) fn to_slider(level: u32) -> f32 {
+        (level.clamp(LOWEST, HIGHEST) - LOWEST) as f32 / (HIGHEST - LOWEST) as f32
+    }
+
+    pub(super) fn from_slider(value: f32) -> u32 {
+        LOWEST + ((HIGHEST - LOWEST) as f32 * value.clamp(0.0, 1.0)).round() as u32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_slider_spans_the_settings_range() {
+        assert_eq!(hdr::from_slider(0.0), 1000);
+        assert_eq!(hdr::from_slider(1.0), 6000);
+        assert_eq!(hdr::from_slider(0.5), 3500);
+        assert_eq!(hdr::to_slider(1000), 0.0);
+        assert_eq!(hdr::to_slider(6000), 1.0);
+        // Out-of-range readings stay on the slider.
+        assert_eq!(hdr::to_slider(500), 0.0);
+        assert_eq!(hdr::to_slider(9000), 1.0);
+    }
 
     #[test]
     fn slider_streams_keep_only_the_newest_value_of_each_kind() {

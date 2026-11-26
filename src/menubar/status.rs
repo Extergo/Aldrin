@@ -76,6 +76,9 @@ pub struct Status {
     pub bluetooth: Option<bool>,
     /// The display's brightness from 0.0 to 1.0, if it can be changed.
     pub brightness: Option<f32>,
+    /// While the display is in HDR: Windows' SDR content brightness from
+    /// 0.0 to 1.0 of its range. `None` in SDR.
+    pub hdr_brightness: Option<f32>,
 }
 
 impl Default for Status {
@@ -88,6 +91,7 @@ impl Default for Status {
             wifi: None,
             bluetooth: None,
             brightness: None,
+            hdr_brightness: None,
         }
     }
 }
@@ -98,6 +102,7 @@ pub enum Command {
     SetVolume(f32),
     SetMuted(bool),
     SetBrightness(f32),
+    SetHdrBrightness(f32),
     SetWifi(bool),
     SetBluetooth(bool),
     /// Join a network through its saved profile.
