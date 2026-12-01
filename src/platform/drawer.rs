@@ -5,7 +5,7 @@
 //! handler and shows whatever finished bitmap it is given. It decides
 //! nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -14,13 +14,18 @@ use windows::Win32::Graphics::Gdi::{
     SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
-    IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-    WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GA_ROOT, GetAncestor,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HWND_TOPMOST, IDC_ARROW,
+    LoadCursorW, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+    RegisterClassExW, SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, ULW_ALPHA, UnhookWindowsHookEx,
+    UpdateLayeredWindow, WH_MOUSE_LL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
 use windows::core::{Error, Result, w};
 
@@ -30,6 +35,10 @@ use crate::render::Bitmap;
 
 const CLASS_NAME: windows::core::PCWSTR = w!("AndrilDrawer");
 const PAINT_REQUEST: u32 = WM_APP + 1;
+const PRESSED_OUTSIDE: u32 = WM_APP + 2;
+
+/// The Apps window, while a [`PressWatch`] is reporting to it.
+static WATCH_TARGET: AtomicIsize = AtomicIsize::new(0);
 
 /// A repaint has been requested and not yet delivered, so further requests
 /// can be dropped: one paint covers them all.
@@ -56,6 +65,9 @@ pub enum Input {
     /// The window lost the foreground. `to_own_window` is true when focus
     /// went to another Andril window, such as a menu it opened.
     Deactivated { to_own_window: bool },
+    /// A mouse button went down over another program's window or the
+    /// desktop, whether or not this window has the keyboard.
+    PressedOutside,
     /// Alt+F4 or another close request.
     CloseRequested,
     /// Time to draw: reply with [`Drawer::present`].
@@ -118,14 +130,67 @@ impl Drawer {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
         }
-        // Opened from a shortcut, the user's key press went to another
-        // program. Windows lets the process that sent the latest input take
-        // the foreground, so send a meaningless key first.
+        self.take_foreground();
+    }
+
+    /// Asks for the foreground. Opened from a shortcut, the user's key
+    /// press went to another program; Windows lets the process that sent
+    /// the latest input take the foreground, so send a meaningless key
+    /// first. While the shortcut's own key release is still on its way, it
+    /// becomes the latest input instead and the request is refused, so the
+    /// caller tries again once it has gone through.
+    pub fn take_foreground(&self) {
         super::keyboard::send_mask();
         // SAFETY: activates our own window.
         unsafe {
             let _ = SetForegroundWindow(self.0);
         }
+    }
+
+    /// Reports [`Input::PressedOutside`] until the returned watch is
+    /// dropped. Presses on Andril's own windows are left to their owners.
+    ///
+    /// Deactivation alone cannot tell: the window may never have had the
+    /// foreground, and the dock and menu bar never take it.
+    pub fn watch_outside_presses(&self) -> Option<PressWatch> {
+        WATCH_TARGET.store(self.0.0 as isize, Ordering::Relaxed);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("outside press hook".into())
+            .spawn(move || {
+                // SAFETY: installs a low-level hook owned by this thread and
+                // pumps this thread's messages, which is how Windows delivers
+                // the hook calls, until the watch posts WM_QUIT. The queue is
+                // created before the thread id is handed out, so that post
+                // cannot be lost.
+                unsafe {
+                    let mut message = MSG::default();
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                    let instance = GetModuleHandleW(None).ok().map(Into::into);
+                    let hook = match SetWindowsHookExW(WH_MOUSE_LL, Some(press_hook), instance, 0) {
+                        Ok(hook) => hook,
+                        Err(error) => {
+                            log::warn!("could not watch for presses outside Apps: {error}");
+                            let _ = sender.send(None);
+                            return;
+                        }
+                    };
+                    let _ = sender.send(Some(GetCurrentThreadId()));
+                    while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                        DispatchMessageW(&message);
+                    }
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("could not start the outside press hook: {error}");
+            return None;
+        }
+        receiver
+            .recv()
+            .ok()
+            .flatten()
+            .map(|thread| PressWatch { thread })
     }
 
     /// Whether this window has the keyboard.
@@ -181,6 +246,46 @@ impl Drawer {
             )
         };
     }
+}
+
+/// Watches for mouse presses outside the Apps window; stops when dropped.
+pub struct PressWatch {
+    thread: u32,
+}
+
+impl Drop for PressWatch {
+    fn drop(&mut self) {
+        // SAFETY: posts a message with no pointers to the hook's thread,
+        // which then removes the hook and ends.
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+unsafe extern "system" fn press_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let press = matches!(
+        wparam.0 as u32,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    );
+    if code == HC_ACTION as i32 && press {
+        // SAFETY: for HC_ACTION, lParam points at an MSLLHOOKSTRUCT that is
+        // valid for the duration of this call.
+        let event = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        let mut process = 0;
+        // SAFETY: looks up the window under a point and its owning process.
+        unsafe {
+            let under = WindowFromPoint(event.pt);
+            if !under.is_invalid() {
+                GetWindowThreadProcessId(GetAncestor(under, GA_ROOT), Some(&mut process));
+            }
+        }
+        if process != std::process::id() {
+            let target = HWND(WATCH_TARGET.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+            // SAFETY: posts a message with no pointers to our own window.
+            let _ = unsafe { PostMessageW(Some(target), PRESSED_OUTSIDE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    // SAFETY: passes the event on unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 /// Copies what is on screen inside `area`, for the panel's frosted glass.
@@ -266,6 +371,7 @@ unsafe extern "system" fn window_procedure(
             PAINT_PENDING.store(false, Ordering::Relaxed);
             Some(Input::Paint)
         }
+        PRESSED_OUTSIDE => Some(Input::PressedOutside),
         WM_CHAR => char::from_u32(wparam.0 as u32)
             .filter(|c| !c.is_control())
             .map(Input::Char),

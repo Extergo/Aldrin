@@ -183,7 +183,10 @@ impl App {
                     self.dock.raise();
                 }
             }
-            Some(Item::App { identity, .. }) => self.click_app(&identity),
+            Some(Item::App { identity, .. }) => {
+                self.launcher.close();
+                self.click_app(&identity);
+            }
             None => {}
         }
     }
@@ -480,7 +483,9 @@ impl Handler for App {
             }
             Event::Timer(menubar::ANIMATION_TIMER) => self.menu_bar.on_tick(Instant::now()),
             Event::Timer(dock::ANIMATION_TIMER) => self.dock.on_tick(Instant::now()),
-            Event::Timer(id @ (launcher::ANIMATION_TIMER | launcher::CARET_TIMER)) => {
+            Event::Timer(
+                id @ (launcher::ANIMATION_TIMER | launcher::CARET_TIMER | launcher::FOCUS_TIMER),
+            ) => {
                 self.launcher.on_timer(id, Instant::now());
             }
             Event::Timer(RECONCILE_TIMER) => {
@@ -492,12 +497,16 @@ impl Handler for App {
             Event::WindowsChanged => self.refresh(),
             Event::Click(point) => {
                 self.menu_bar.close_panel();
-                if let Some(index) = self.dock.item_at(point) {
-                    self.click(index);
+                // A click on the dock dismisses the Apps window, as one on
+                // the Dock dismisses Spotlight; the Apps button toggles it.
+                match self.dock.item_at(point) {
+                    Some(index) => self.click(index),
+                    None => self.launcher.close(),
                 }
             }
             Event::ContextMenu(point) => {
                 self.menu_bar.close_panel();
+                self.launcher.close();
                 self.context_menu(self.dock.item_at(point));
             }
             Event::OverviewSelected(window) => self.show_window(window),
@@ -512,6 +521,9 @@ impl Handler for App {
             }
             Event::Panel(input) => self.menu_bar.on_panel_input(input),
             Event::MenuBar(input) => {
+                if matches!(input, crate::platform::menubar::Input::Press(_)) {
+                    self.launcher.close();
+                }
                 if let Some(click) = self.menu_bar.on_input(input) {
                     self.menu_bar_click(click);
                 }

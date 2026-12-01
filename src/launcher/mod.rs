@@ -38,11 +38,16 @@ use crate::platform::process::Apartment;
 use crate::platform::window::{MenuEntry, Notifier, Window};
 use crate::render::Bitmap;
 
-/// Timer ids; the owner forwards both to [`Launcher::on_timer`].
+/// Timer ids; the owner forwards all of them to [`Launcher::on_timer`].
 pub const ANIMATION_TIMER: usize = 200;
 pub const CARET_TIMER: usize = 201;
+pub const FOCUS_TIMER: usize = 202;
 const ANIMATION_INTERVAL: Duration = Duration::from_millis(8);
 const CARET_INTERVAL: Duration = Duration::from_millis(530);
+/// How often, and how many more times, to ask for the foreground when
+/// Windows refused it on opening.
+const FOCUS_INTERVAL: Duration = Duration::from_millis(25);
+const FOCUS_RETRIES: u32 = 8;
 
 const FADE_IN: Duration = Duration::from_millis(140);
 const FADE_OUT: Duration = Duration::from_millis(110);
@@ -83,6 +88,11 @@ pub struct Launcher {
     phase: Phase,
     opacity: f32,
     animating: bool,
+    /// Closes the window on a press elsewhere, as Spotlight closes; held
+    /// only while open.
+    press_watch: Option<drawer::PressWatch>,
+    /// Requests for the foreground made since opening.
+    focus_attempts: u32,
 
     /// Every app, sorted by name, and each one's category.
     apps: Vec<Entry>,
@@ -149,6 +159,8 @@ impl Launcher {
             ),
             origin: Point::default(),
             phase: Phase::Closed,
+            press_watch: None,
+            focus_attempts: 0,
             opacity: 0.0,
             animating: false,
             apps: Vec::new(),
@@ -249,11 +261,13 @@ impl Launcher {
         self.opacity = 0.0;
         self.paint();
         drawer.show();
+        self.focus_attempts = 1;
         if drawer.has_focus() {
             log::info!("apps: opened with keyboard focus");
         } else {
-            log::warn!("apps: opened but Windows did not give it keyboard focus");
+            self.host.start_timer(FOCUS_TIMER, FOCUS_INTERVAL);
         }
+        self.press_watch = drawer.watch_outside_presses();
         self.set_animating(true);
         self.host.start_timer(CARET_TIMER, CARET_INTERVAL);
         // Pick up apps installed or removed since the last look.
@@ -265,7 +279,30 @@ impl Launcher {
         if self.is_open() {
             self.phase = Phase::Closing(Instant::now());
             self.host.stop_timer(CARET_TIMER);
+            self.host.stop_timer(FOCUS_TIMER);
+            self.press_watch = None;
             self.set_animating(true);
+        }
+    }
+
+    /// Asks for the foreground again until Windows gives it.
+    fn retry_focus(&mut self) {
+        let Some(drawer) = self.drawer.filter(|_| self.is_open()) else {
+            self.host.stop_timer(FOCUS_TIMER);
+            return;
+        };
+        if drawer.has_focus() {
+            log::info!(
+                "apps: opened; keyboard focus after {} tries",
+                self.focus_attempts
+            );
+            self.host.stop_timer(FOCUS_TIMER);
+        } else if self.focus_attempts > FOCUS_RETRIES {
+            log::warn!("apps: opened but Windows did not give it keyboard focus");
+            self.host.stop_timer(FOCUS_TIMER);
+        } else {
+            self.focus_attempts += 1;
+            drawer.take_foreground();
         }
     }
 
@@ -327,6 +364,7 @@ impl Launcher {
                 self.caret_visible = !self.caret_visible;
                 self.invalidate();
             }
+            FOCUS_TIMER => self.retry_focus(),
             _ => {}
         }
     }
@@ -366,7 +404,7 @@ impl Launcher {
                     self.close();
                 }
             }
-            Input::CloseRequested => self.close(),
+            Input::PressedOutside | Input::CloseRequested => self.close(),
             Input::Paint => {}
         }
         None
