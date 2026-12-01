@@ -73,9 +73,6 @@ pub struct App {
     frontmost: Option<Frontmost>,
     /// App names already worked out, by identity key.
     names: HashMap<String, String>,
-    /// This program's own identity key, so its windows never count as
-    /// the frontmost app.
-    own_key: Option<String>,
 }
 
 impl App {
@@ -94,9 +91,6 @@ impl App {
             menu_bar: MenuBar::new(window, window.notifier(), monitor::primary()),
             frontmost: None,
             names: HashMap::new(),
-            own_key: std::env::current_exe()
-                .ok()
-                .map(|path| path.to_string_lossy().to_lowercase()),
         };
         app.refresh();
         window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
@@ -123,15 +117,14 @@ impl App {
     /// Puts the frontmost app's name in the menu bar. Andril's own
     /// windows (menus, the Apps window) leave the last name in place.
     fn refresh_frontmost(&mut self) {
-        let Some(window) = toplevel::foreground() else {
+        let Some(window) = toplevel::foreground().filter(|&w| !toplevel::is_own(w)) else {
             return;
         };
         let identity = toplevel::identify(window);
-        if Some(&identity.key) == self.own_key.as_ref()
-            || self
-                .frontmost
-                .as_ref()
-                .is_some_and(|f| f.key == identity.key)
+        if self
+            .frontmost
+            .as_ref()
+            .is_some_and(|f| f.key == identity.key)
         {
             return;
         }

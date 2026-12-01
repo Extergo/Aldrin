@@ -19,12 +19,17 @@ impl Pins {
     pub fn load() -> Self {
         let path = std::env::var_os("APPDATA")
             .map(|root| PathBuf::from(root).join("Andril").join("pins.txt"));
-        let apps = path
+        let mut apps = path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())
             .map(|text| parse(&text))
             .unwrap_or_default();
-        Self { path, apps }
+        let migrated = migrate(&mut apps);
+        let pins = Self { path, apps };
+        if migrated {
+            pins.save();
+        }
+        pins
     }
 
     /// In the order they were pinned, which is their order in the dock.
@@ -58,6 +63,32 @@ impl Pins {
             log::error!("could not save pinned apps to {}: {error}", path.display());
         }
     }
+}
+
+const APPS_FOLDER: &str = "shell:AppsFolder\\";
+
+/// Apps are known by their AppUserModelID, the id that follows
+/// `shell:AppsFolder\` in their first catalog source. Pins saved when apps
+/// without an id of their own were known by their executable path are
+/// re-keyed to it, and any that then name the same app are merged. Returns
+/// whether anything changed.
+fn migrate(apps: &mut Vec<AppIdentity>) -> bool {
+    let mut changed = false;
+    for app in apps.iter_mut() {
+        let id = app
+            .icon_sources
+            .iter()
+            .find_map(|source| source.strip_prefix(APPS_FOLDER))
+            .map(str::to_lowercase);
+        if let Some(id) = id.filter(|id| *id != app.key) {
+            app.key = id;
+            changed = true;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let before = apps.len();
+    apps.retain(|app| seen.insert(app.key.clone()));
+    changed || apps.len() != before
 }
 
 fn parse(text: &str) -> Vec<AppIdentity> {
@@ -135,6 +166,39 @@ mod tests {
         assert!(pins.contains("chrome"));
         pins.toggle(&chrome);
         assert!(!pins.contains("chrome"));
+    }
+
+    #[test]
+    fn path_keyed_pins_are_rekeyed_by_their_app_id() {
+        let mut apps = vec![
+            identity(
+                r"c:\program files (x86)\steam\steam.exe",
+                &[
+                    r"shell:AppsFolder\{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Steam\steam.exe",
+                    r"C:\Program Files (x86)\Steam\steam.exe",
+                ],
+            ),
+            identity(r"c:\tools\app.exe", &[r"C:\tools\app.exe"]),
+        ];
+        assert!(migrate(&mut apps));
+        assert_eq!(
+            apps[0].key,
+            r"{7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e}\steam\steam.exe"
+        );
+        // Without a catalog source there is nothing better to go on.
+        assert_eq!(apps[1].key, r"c:\tools\app.exe");
+        assert!(!migrate(&mut apps));
+    }
+
+    #[test]
+    fn pins_of_the_same_app_merge_after_migration() {
+        let source = r"shell:AppsFolder\com.squirrel.Discord.Discord";
+        let mut apps = vec![
+            identity("com.squirrel.discord.discord", &[source]),
+            identity(r"c:\discord\app-1.0\discord.exe", &[source]),
+        ];
+        assert!(migrate(&mut apps));
+        assert_eq!(apps, [identity("com.squirrel.discord.discord", &[source])]);
     }
 
     #[test]

@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 log = { version = "0.4.35", features = ["std"] }
+# The `interface` macro, for COM interfaces Windows does not document.
+windows-core = "0.62.2"
 
 [dependencies.windows]
 version = "0.62.2"

@@ -4,8 +4,8 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARA
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
     WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR, interface, w};
 
 use super::{class_name, hwnd, window_id};
 use crate::apps::{AppIdentity, WindowId, WindowTraits};
@@ -81,15 +81,25 @@ fn is_cloaked(window: HWND) -> bool {
 
 /// Works out which app a window belongs to and where its icon comes from.
 ///
-/// An AppUserModelID wins when there is one, because the shell can turn it
-/// into the app's real name and icon. It can be set on the window itself, or
-/// come from the process's package identity (Store and MSIX apps, whose
-/// executables often carry no usable icon). Otherwise the app is its
-/// executable.
+/// The key is the window's AppUserModelID as the taskbar itself works it
+/// out, which is also the id the app has in `shell:AppsFolder`, so a running
+/// app lands on the dock entry kept for it. Windows considers, in order: an
+/// id set on the window, one the process set for itself (as Electron apps
+/// such as Discord and VS Code do), the package identity of Store and MSIX
+/// apps, and finally the Start menu shortcut that launches the executable,
+/// or an id generated from the executable's path.
+///
+/// If the shell cannot say, the id set on the window or the package's is
+/// used, and failing those the app is its executable.
 pub fn identify(id: WindowId) -> AppIdentity {
     let window = hwnd(id);
     let process = ProcessInfo::of(app_process_id(window));
-    let model_id = window_model_id(window).or(process.model_id);
+    let resolved = resolved_app_id(window);
+    let explicit = resolved.as_ref().is_none_or(|resolved| resolved.explicit);
+    let model_id = resolved
+        .map(|resolved| resolved.id)
+        .or_else(|| window_model_id(window))
+        .or(process.model_id);
 
     let key = model_id
         .as_deref()
@@ -97,13 +107,96 @@ pub fn identify(id: WindowId) -> AppIdentity {
         .map(str::to_lowercase)
         .unwrap_or_else(|| format!("window:{}", id.raw()));
 
-    let icon_sources = model_id
-        .map(|id| format!("shell:AppsFolder\\{id}"))
-        .into_iter()
-        .chain(process.executable)
-        .collect();
+    // A generated id may have no catalog entry to take an icon from; the
+    // executable's own icon is what such an app has always shown.
+    let catalog = model_id.map(|id| format!("shell:AppsFolder\\{id}"));
+    let icon_sources = if explicit {
+        catalog.into_iter().chain(process.executable).collect()
+    } else {
+        process.executable.into_iter().chain(catalog).collect()
+    };
 
     AppIdentity { key, icon_sources }
+}
+
+/// Whether the window is one of Andril's own.
+pub fn is_own(id: WindowId) -> bool {
+    let mut process_id = 0;
+    // SAFETY: reads the owning process of a window handle into a live local.
+    unsafe { GetWindowThreadProcessId(hwnd(id), Some(&mut process_id)) };
+    process_id == std::process::id()
+}
+
+/// Explorer's in-process resolver of AppUserModelIDs, the one its taskbar
+/// groups and pins windows by. Undocumented, but stable since Windows 8; the
+/// methods after the ones declared here are left out.
+#[interface("de25675a-72de-44b4-9373-05170450c140")]
+unsafe trait IApplicationResolver: IUnknown {
+    fn get_app_id_for_shortcut(&self, item: *mut core::ffi::c_void, id: *mut PWSTR) -> HRESULT;
+    fn get_app_id_for_shortcut_object(
+        &self,
+        link: *mut core::ffi::c_void,
+        item: *mut core::ffi::c_void,
+        id: *mut PWSTR,
+    ) -> HRESULT;
+    fn get_app_id_for_window(
+        &self,
+        window: HWND,
+        id: *mut PWSTR,
+        pinning_prevented: *mut BOOL,
+        explicit: *mut BOOL,
+        embedded_shortcut_valid: *mut BOOL,
+    ) -> HRESULT;
+}
+
+/// CLSID_StartMenuCacheAndAppResolver.
+const APP_RESOLVER: GUID = GUID::from_u128(0x660b90c8_73a9_4b58_8cae_355b7f55341b);
+
+thread_local! {
+    /// Created on first use; `None` if this Windows does not provide it.
+    static RESOLVER: Option<IApplicationResolver> = {
+        // SAFETY: COM is initialised on the threads that identify windows
+        // (`process::init`).
+        let resolver = unsafe { CoCreateInstance(&APP_RESOLVER, None, CLSCTX_INPROC_SERVER) };
+        resolver
+            .inspect_err(|error| log::warn!("no application resolver: {error}"))
+            .ok()
+    };
+}
+
+struct ResolvedAppId {
+    id: String,
+    /// Set by the app, its package or its shortcut, rather than generated
+    /// from the executable's path.
+    explicit: bool,
+}
+
+fn resolved_app_id(window: HWND) -> Option<ResolvedAppId> {
+    RESOLVER.with(|resolver| {
+        let resolver = resolver.as_ref()?;
+        let mut id = PWSTR::null();
+        let (mut pinning_prevented, mut explicit, mut embedded) = (BOOL(0), BOOL(0), BOOL(0));
+        // SAFETY: every out-pointer is a live local. On success the id is a
+        // COM task string, owned by us and freed exactly once below.
+        unsafe {
+            resolver
+                .get_app_id_for_window(
+                    window,
+                    &mut id,
+                    &mut pinning_prevented,
+                    &mut explicit,
+                    &mut embedded,
+                )
+                .ok()
+                .ok()?;
+            let text = id.to_string().ok();
+            CoTaskMemFree(Some(id.0.cast()));
+            Some(ResolvedAppId {
+                id: text.filter(|id| !id.is_empty())?,
+                explicit: explicit.as_bool(),
+            })
+        }
+    })
 }
 
 /// The process that is really behind a window. Classic Store apps are shown
