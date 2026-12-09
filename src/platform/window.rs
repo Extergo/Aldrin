@@ -43,9 +43,11 @@ use crate::render::Bitmap;
 const CLASS_NAME: PCWSTR = w!("AndrilDock");
 const OVERVIEW_SELECTED: u32 = WM_APP + 1;
 const BACKGROUND_DONE: u32 = WM_APP + 2;
-/// Posted by the keyboard hook; wParam 0 is [`Hotkey::Apps`], 1 is
+/// Posted by the keyboard hook; wParam 0 is [`Hotkey::Dock`], 1 is
 /// [`Hotkey::Search`].
 pub(super) const HOTKEY_PRESSED: u32 = WM_APP + 3;
+/// From the press hook while a [`super::press::PressWatch`] reports here.
+const PRESSED_OUTSIDE: u32 = WM_APP + 4;
 
 /// HID usage for a mouse: generic desktop page, mouse usage.
 const HID_PAGE_GENERIC: u16 = 0x01;
@@ -87,6 +89,9 @@ pub enum Event {
     Background,
     /// The user pressed one of Andril's system-wide shortcuts.
     Hotkey(Hotkey),
+    /// A mouse button went down outside Andril while a
+    /// [`Window::watch_outside_presses`] watch was held.
+    PressedOutside,
     /// Input to the menu bar, or news about the screen space it reserves.
     MenuBar(super::menubar::Input),
     /// Input to a panel dropped down from the menu bar.
@@ -221,6 +226,12 @@ impl Window {
     }
 
     /// Starts (or restarts) a repeating timer delivering [`Event::Timer`].
+    /// Reports [`Event::PressedOutside`] until the returned watch is
+    /// dropped.
+    pub fn watch_outside_presses(&self) -> Option<super::press::PressWatch> {
+        super::press::watch(self.0, PRESSED_OUTSIDE)
+    }
+
     pub fn start_timer(&self, id: usize, interval: Duration) {
         // SAFETY: a window timer with no callback; ticks arrive as WM_TIMER.
         unsafe { SetTimer(Some(self.0), id, interval.as_millis() as u32, None) };
@@ -555,8 +566,9 @@ fn translate(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         WM_RBUTTONUP => Some(Event::ContextMenu(client_point(lparam))),
         OVERVIEW_SELECTED => Some(Event::OverviewSelected(WindowId::from_raw(lparam.0))),
         BACKGROUND_DONE => Some(Event::Background),
+        PRESSED_OUTSIDE => Some(Event::PressedOutside),
         HOTKEY_PRESSED => Some(Event::Hotkey(if wparam.0 == 0 {
-            Hotkey::Apps
+            Hotkey::Dock
         } else {
             Hotkey::Search
         })),

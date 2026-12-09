@@ -21,6 +21,7 @@ pub mod monitor;
 pub mod overview;
 pub mod panel;
 mod popup;
+pub mod press;
 pub mod process;
 pub mod session;
 pub mod shell;

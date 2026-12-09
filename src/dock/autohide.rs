@@ -75,6 +75,9 @@ pub struct AutoHide {
     edge_since: Option<Instant>,
     /// Whether the last pointer sample was somewhere that keeps the dock up.
     held: bool,
+    /// Brought up from the keyboard: stays up without the pointer until the
+    /// pointer has visited it, or it is dismissed.
+    summoned: bool,
 }
 
 impl AutoHide {
@@ -85,11 +88,62 @@ impl AutoHide {
             pressure: 0,
             edge_since: None,
             held: false,
+            summoned: false,
         }
+    }
+
+    /// Brings the dock up without the pointer, as the Windows key does. It
+    /// stays until [`dismiss`](Self::dismiss), or until the pointer has been
+    /// over it and left, after which the usual rules apply.
+    pub fn summon(&mut self, now: Instant) {
+        self.settle(now);
+        self.summoned = true;
+        match self.phase {
+            Phase::Hidden
+            | Phase::Sliding {
+                toward: Target::Hidden,
+                ..
+            } => self.slide(Target::Shown, now),
+            Phase::Shown { .. } => self.phase = Phase::Shown { left_at: None },
+            Phase::Sliding {
+                toward: Target::Shown,
+                ..
+            } => {}
+        }
+    }
+
+    /// Sends the dock away now, however it came up.
+    pub fn dismiss(&mut self, now: Instant) {
+        self.settle(now);
+        self.summoned = false;
+        if self.is_showing() {
+            self.slide(Target::Hidden, now);
+        }
+    }
+
+    /// On screen or on its way there.
+    pub fn is_showing(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Shown { .. }
+                | Phase::Sliding {
+                    toward: Target::Shown,
+                    ..
+                }
+        )
+    }
+
+    /// Up because of [`summon`](Self::summon), not the pointer.
+    pub fn is_summoned(&self) -> bool {
+        self.summoned
     }
 
     pub fn on_pointer(&mut self, now: Instant, pointer: Pointer) {
         self.held = pointer.over_dock || pointer.at_edge;
+        if self.held && self.is_showing() {
+            // The pointer found the summoned dock: from now on it decides.
+            self.summoned = false;
+        }
         self.settle(now);
         match self.phase {
             Phase::Hidden
@@ -100,7 +154,7 @@ impl AutoHide {
                 self.track_push(now, pointer);
             }
             Phase::Shown { left_at } => {
-                let left_at = if self.held {
+                let left_at = if self.held || self.summoned {
                     None
                 } else {
                     left_at.or(Some(now))
@@ -181,7 +235,7 @@ impl AutoHide {
             self.phase = match toward {
                 Target::Hidden => Phase::Hidden,
                 Target::Shown => Phase::Shown {
-                    left_at: (!self.held).then_some(now),
+                    left_at: (!self.held && !self.summoned).then_some(now),
                 },
             };
         }
@@ -246,6 +300,61 @@ mod tests {
         a.on_tick(now);
         assert_eq!(a.visibility(now), 1.0);
         now
+    }
+
+    #[test]
+    fn a_summoned_dock_stays_up_without_the_pointer() {
+        let mut a = AutoHide::new(Timing::default());
+        let start = Instant::now();
+        a.summon(start);
+        a.on_pointer(start + ms(50), AWAY);
+        let later = start + Duration::from_secs(30);
+        a.on_tick(later);
+        assert_eq!(a.visibility(later), 1.0);
+        assert!(a.is_summoned());
+    }
+
+    #[test]
+    fn a_summoned_dock_follows_the_pointer_once_it_has_visited() {
+        let mut a = AutoHide::new(Timing::default());
+        let start = Instant::now();
+        a.summon(start);
+        let shown_at = start + ms(250);
+        a.on_tick(shown_at);
+        a.on_pointer(shown_at, OVER);
+        assert!(!a.is_summoned());
+        let left = shown_at + ms(10);
+        a.on_pointer(left, AWAY);
+        a.on_tick(left + ms(301));
+        let gone = left + ms(301) + ms(250);
+        a.on_tick(gone);
+        assert_eq!(a.visibility(gone), 0.0);
+    }
+
+    #[test]
+    fn dismissing_sends_a_summoned_dock_away() {
+        let mut a = AutoHide::new(Timing::default());
+        let start = Instant::now();
+        a.summon(start);
+        let up = start + ms(250);
+        a.on_tick(up);
+        a.dismiss(up);
+        assert!(!a.is_summoned());
+        let gone = up + ms(250);
+        a.on_tick(gone);
+        assert_eq!(a.visibility(gone), 0.0);
+        assert!(!a.is_active());
+    }
+
+    #[test]
+    fn summoning_keeps_a_dock_the_pointer_brought_up() {
+        let mut a = AutoHide::new(Timing::default());
+        let now = shown(&mut a, Instant::now());
+        a.summon(now);
+        a.on_pointer(now + ms(10), AWAY);
+        let later = now + Duration::from_secs(5);
+        a.on_tick(later);
+        assert_eq!(a.visibility(later), 1.0);
     }
 
     #[test]

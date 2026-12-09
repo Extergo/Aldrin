@@ -1,5 +1,6 @@
-//! System-wide shortcuts: the Windows key on its own opens the Apps window
-//! instead of Start, and Win+Space toggles it, like ⌘-Space on a Mac.
+//! System-wide shortcuts: the Windows key on its own brings up the dock
+//! instead of Start, and Win+Space opens the Apps window to search, like
+//! ⌘-Space on a Mac.
 //!
 //! This is the decision logic only; `platform::keyboard` feeds it every key
 //! press and carries out what it decides. Nothing here touches Windows.
@@ -14,7 +15,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hotkey {
     /// The Windows key, pressed and released on its own.
-    Apps,
+    Dock,
     /// Win+Space.
     Search,
 }
@@ -64,7 +65,7 @@ impl Tracker {
                 let tapped = self.win_down && !self.chorded;
                 self.win_down = false;
                 Decision {
-                    fire: tapped.then_some(Hotkey::Apps),
+                    fire: tapped.then_some(Hotkey::Dock),
                     ..Decision::default()
                 }
             }
@@ -122,7 +123,7 @@ mod tests {
             "Start must be masked as soon as Win goes down"
         );
         assert!(!decisions[0].swallow && !decisions[1].swallow);
-        assert_eq!(fired(&decisions), [Hotkey::Apps]);
+        assert_eq!(fired(&decisions), [Hotkey::Dock]);
     }
 
     #[test]
@@ -138,7 +139,7 @@ mod tests {
             ],
         );
         assert_eq!(decisions.iter().filter(|d| d.mask).count(), 1);
-        assert_eq!(fired(&decisions), [Hotkey::Apps]);
+        assert_eq!(fired(&decisions), [Hotkey::Dock]);
     }
 
     #[test]
@@ -219,6 +220,6 @@ mod tests {
             ],
         );
         let decisions = run(&mut tracker, &[(VK_LWIN, true), (VK_LWIN, false)]);
-        assert_eq!(fired(&decisions), [Hotkey::Apps]);
+        assert_eq!(fired(&decisions), [Hotkey::Dock]);
     }
 }

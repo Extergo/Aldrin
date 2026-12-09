@@ -90,7 +90,7 @@ pub struct Launcher {
     animating: bool,
     /// Closes the window on a press elsewhere, as Spotlight closes; held
     /// only while open.
-    press_watch: Option<drawer::PressWatch>,
+    press_watch: Option<crate::platform::press::PressWatch>,
     /// Requests for the foreground made since opening.
     focus_attempts: u32,
 

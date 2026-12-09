@@ -283,12 +283,22 @@ impl App {
     /// The Windows key alone, or Win+Space: open or close the Apps window,
     /// as ⌘-Space does with Spotlight. Without the window, fall back to
     /// Start so the key still does something.
+    /// The Windows key on its own brings up the dock; Win+Space opens the
+    /// Apps window to search, as ⌘-Space opens Spotlight.
     fn hotkey(&mut self, hotkey: Hotkey) {
         log::info!("shortcut: {hotkey:?}");
-        if !self.launcher.is_available() {
-            shell::toggle_start_menu();
-        } else if self.launcher.toggle() {
-            self.dock.raise();
+        match hotkey {
+            Hotkey::Dock => {
+                self.launcher.close();
+                self.dock.toggle_summoned(Instant::now());
+            }
+            Hotkey::Search if !self.launcher.is_available() => shell::toggle_start_menu(),
+            Hotkey::Search => {
+                self.dock.dismiss(Instant::now());
+                if self.launcher.toggle() {
+                    self.dock.raise();
+                }
+            }
         }
     }
 
@@ -532,6 +542,7 @@ impl Handler for App {
                     self.menu_bar_click(click);
                 }
             }
+            Event::PressedOutside => self.dock.dismiss(Instant::now()),
             Event::Hotkey(hotkey) => {
                 self.menu_bar.close_panel();
                 self.hotkey(hotkey);

@@ -25,6 +25,10 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
   to restore a specific window. If all of the app's windows are minimised,
   clicking its icon restores the most recently active one.
 - The grid button on the left opens the Apps window. Right-click it to quit Andril.
+- Press and release the **Windows key** on its own to bring the dock up
+  without the mouse. It stays until you click somewhere else or press the
+  key again; once the pointer has been over it, it hides as usual when the
+  pointer leaves.
 
 Kept apps are saved in `%APPDATA%\Andril\pins.txt`.
 
@@ -84,10 +88,10 @@ current macOS: a floating frosted panel in the upper middle of the screen,
 with a search field, category tabs along the top, and a More button that
 switches between a grid and a list.
 
-- Open it with the grid button, by pressing and releasing the **Windows
-  key** on its own, or with **Win+Space** (like ⌘-Space). Either again closes
-  it. Windows shortcuts such as Win+E and Win+Shift+S still work, and
-  Ctrl+Esc still opens Start. Win+Space no longer switches keyboard layouts;
+- Open it with the grid button or with **Win+Space** (like ⌘-Space), which
+  puts you straight into the search field. Either again closes it. Windows
+  shortcuts such as Win+E and Win+Shift+S still work, and Ctrl+Esc still
+  opens Start. Win+Space no longer switches keyboard layouts;
   Alt+Shift still does.
 - Type to search every app by name. Matches rank exact, then prefix, then
   word start, then initials (`vsc` finds Visual Studio Code), then anywhere

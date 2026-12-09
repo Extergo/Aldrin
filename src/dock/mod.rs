@@ -50,6 +50,9 @@ pub struct Dock {
     metrics: Metrics,
     layout: Layout,
     autohide: AutoHide,
+    /// While the dock is up from the keyboard: a click elsewhere sends it
+    /// away.
+    press_watch: Option<crate::platform::press::PressWatch>,
     items: Vec<Item>,
     tiles: Vec<Tile>,
     /// Icons by app key and pixel size, so each is loaded once.
@@ -70,6 +73,7 @@ impl Dock {
             metrics: Metrics::for_scale(monitor.scale),
             layout: Layout::default(),
             autohide: AutoHide::new(Timing::default()),
+            press_watch: None,
             items: Vec::new(),
             tiles: Vec::new(),
             icons: HashMap::new(),
@@ -134,6 +138,24 @@ impl Dock {
         };
         self.autohide.on_pointer(now, pointer);
         self.sync(now);
+    }
+
+    /// The Windows key: brings the dock up, or sends it away if it is up.
+    pub fn toggle_summoned(&mut self, now: Instant) {
+        if self.autohide.is_showing() {
+            self.autohide.dismiss(now);
+        } else {
+            self.autohide.summon(now);
+        }
+        self.sync(now);
+    }
+
+    /// Sends the dock away, as a click elsewhere does after the Windows key.
+    pub fn dismiss(&mut self, now: Instant) {
+        if self.autohide.is_summoned() {
+            self.autohide.dismiss(now);
+            self.sync(now);
+        }
     }
 
     pub fn on_tick(&mut self, now: Instant) {
@@ -220,6 +242,15 @@ impl Dock {
                 self.window.move_to(origin);
             }
             self.last_origin = Some(origin);
+        }
+
+        // Watch for clicks elsewhere only while summoned: once the pointer
+        // has been over the dock, leaving it is what hides it.
+        let summoned = self.autohide.is_summoned();
+        if summoned != self.press_watch.is_some() {
+            self.press_watch = summoned
+                .then(|| self.window.watch_outside_presses())
+                .flatten();
         }
 
         let wants_ticks = self.autohide.is_active();

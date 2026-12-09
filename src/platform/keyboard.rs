@@ -47,7 +47,9 @@ pub fn start(target: Window) {
             unsafe {
                 let instance = GetModuleHandleW(None).ok();
                 match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), instance.map(Into::into), 0) {
-                    Ok(_) => log::info!("keyboard shortcuts on: Win opens Apps, Win+Space too"),
+                    Ok(_) => {
+                        log::info!("keyboard shortcuts on: Win shows the dock, Win+Space searches")
+                    }
                     Err(error) => {
                         log::error!("could not install the keyboard hook: {error}");
                         return;
@@ -137,7 +139,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 fn post(hotkey: Hotkey) {
     let target = HWND(TARGET.load(Ordering::Relaxed) as *mut core::ffi::c_void);
     let id = match hotkey {
-        Hotkey::Apps => 0,
+        Hotkey::Dock => 0,
         Hotkey::Search => 1,
     };
     // SAFETY: posts a message with no pointers in it. Posting never blocks,
