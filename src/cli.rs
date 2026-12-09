@@ -14,6 +14,10 @@ Usage: andril [COMMAND]
             Render the Apps window to an image (development aid)
   autostart on|off
             Start Andril automatically at sign-in, or stop doing so
+  agent on|off|status|check
+            Load Andril's agent into Explorer (the Windows key stops opening
+            Start), take it out again, say whether it is running, or only
+            resolve what it needs without loading it
   menu-bar auto-hide|always-shown
             Hide the menu bar until the pointer reaches the top edge, or
             keep it on screen (the default)
@@ -22,6 +26,14 @@ Usage: andril [COMMAND]
   preview-panel FILE.bmp control-center|sound|network|battery|clock
             Render one of the menu bar's panels to an image (development aid)
 ";
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum AgentAction {
+    On,
+    Off,
+    Status,
+    Check,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -37,6 +49,7 @@ pub enum Command {
         list: bool,
     },
     Autostart(bool),
+    Agent(AgentAction),
     MenuBar(crate::menubar::settings::Visibility),
     PreviewMenuBar {
         path: String,
@@ -116,6 +129,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
         ["autostart", "on"] => Ok(Command::Autostart(true)),
         ["autostart", "off"] => Ok(Command::Autostart(false)),
+        ["agent", "on"] => Ok(Command::Agent(AgentAction::On)),
+        ["agent", "off"] => Ok(Command::Agent(AgentAction::Off)),
+        ["agent", "status"] => Ok(Command::Agent(AgentAction::Status)),
+        ["agent", "check"] => Ok(Command::Agent(AgentAction::Check)),
         ["guardian", process_id, auto_hide @ ("0" | "1")] => process_id
             .parse()
             .map(|process_id| Command::Guardian {

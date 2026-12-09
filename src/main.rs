@@ -61,6 +61,25 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Command::Agent(action)) => {
+            use platform::agent;
+            let result = match action {
+                cli::AgentAction::On => agent::turn_on(),
+                cli::AgentAction::Off => agent::turn_off(),
+                cli::AgentAction::Status => agent::status(),
+                cli::AgentAction::Check => agent::check(),
+            };
+            match result {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(Command::MenuBar(visibility)) => match menubar::settings::save(visibility) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

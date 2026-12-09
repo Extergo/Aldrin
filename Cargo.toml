@@ -34,6 +34,10 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
+    "Win32_System_Com_Urlmon",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Shutdown",
@@ -50,6 +54,13 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# The agent DLL Andril loads into explorer.exe builds alongside it.
+# tools/testshell is a separate experiment with its own lock file.
+[workspace]
+members = ["agent"]
+default-members = [".", "agent"]
+exclude = ["tools/testshell"]
 
 # `unsafe` is denied crate-wide and re-allowed only on `mod platform` (see
 # src/main.rs). Everything outside that module tree is safe Rust.

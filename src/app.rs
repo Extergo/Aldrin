@@ -17,7 +17,7 @@ use crate::menubar::{self, Click, Item as BarItem, MenuBar};
 use crate::pins::Pins;
 use crate::platform::taskbar::Suppressor;
 use crate::platform::window::{Event, Handler, MenuEntry, Window};
-use crate::platform::{keyboard, monitor, overview, session, shell, status, toplevel};
+use crate::platform::{agent, keyboard, monitor, overview, session, shell, status, toplevel};
 use crate::shelf::{self, Item};
 
 /// A slow heartbeat that re-asserts everything the event-driven paths are
@@ -63,6 +63,9 @@ struct Frontmost {
 pub struct App {
     window: Window,
     suppressor: Suppressor,
+    /// Andril's code inside Explorer: keeps the Windows key from opening
+    /// Start. Removed again when Andril exits.
+    agent: agent::Keeper,
     apps: AppList,
     pins: Pins,
     /// What the dock is currently showing, in order.
@@ -83,6 +86,7 @@ impl App {
         let mut app = Self {
             window,
             suppressor,
+            agent: agent::Keeper::start(),
             apps: AppList::default(),
             pins: Pins::load(),
             items: Vec::new(),
@@ -538,7 +542,11 @@ impl Handler for App {
                 self.menu_bar.set_monitor(monitor::primary());
                 self.suppressor.enforce();
             }
-            Event::TaskbarCreated => self.suppressor.enforce(),
+            Event::TaskbarCreated => {
+                // Explorer restarted, without the agent.
+                self.suppressor.enforce();
+                self.agent.ensure();
+            }
             Event::SessionEnding => self.suppressor.release(),
         }
     }

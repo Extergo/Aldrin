@@ -10,6 +10,7 @@
 //!   requests; which windows count as apps, when the dock shows, and where
 //!   things go are decided in `apps` and `dock`.
 
+pub mod agent;
 pub mod autostart;
 pub mod catalog;
 pub mod drawer;
