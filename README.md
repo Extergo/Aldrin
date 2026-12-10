@@ -21,6 +21,10 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
   Escape to dismiss the overview.
 - **New Window** opens a browser window for Chrome, Edge and Firefox.
   **Open Another** requests a launch for other apps, which may reuse an existing window.
+- An app with more than one window open shows its icon stacked like a
+  pile of cards: each extra window lays a copy on top, a little higher and
+  further right, up to two, set apart by soft shadows. (An Andril addition; the
+  macOS Dock shows one icon however many windows there are.)
 - Minimised windows are grouped under their app icon. Right-click the icon
   to restore a specific window. If all of the app's windows are minimised,
   clicking its icon restores the most recently active one.

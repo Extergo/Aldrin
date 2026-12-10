@@ -41,7 +41,12 @@ const LAUNCHER_GLYPH: Color = Color::rgba(255, 255, 255, 230);
 /// An [`Item`] with everything needed to draw it.
 enum Tile {
     Launcher,
-    App { icon: Option<Bitmap>, running: bool },
+    App {
+        icon: Option<Bitmap>,
+        running: bool,
+        /// Open windows; two or more show as a stack.
+        windows: usize,
+    },
 }
 
 pub struct Dock {
@@ -178,10 +183,14 @@ impl Dock {
             .map(|item| match item {
                 Item::Launcher => Tile::Launcher,
                 Item::App {
-                    identity, running, ..
+                    identity,
+                    running,
+                    windows,
+                    ..
                 } => Tile::App {
                     icon: self.icon(identity, full),
                     running: *running,
+                    windows: *windows,
                 },
             })
             .collect();
@@ -280,8 +289,17 @@ impl Dock {
         for (slot, tile) in self.layout.slots.iter().zip(&self.tiles) {
             match tile {
                 Tile::Launcher => paint_launcher(&mut canvas, *slot),
-                Tile::App { icon, running } => {
-                    paint_icon(&mut canvas, *slot, icon.as_ref());
+                Tile::App {
+                    icon,
+                    running,
+                    windows,
+                } => {
+                    match icon {
+                        Some(icon) if *windows > 1 => {
+                            paint_stacked(&mut canvas, *slot, icon, *windows)
+                        }
+                        _ => paint_icon(&mut canvas, *slot, icon.as_ref()),
+                    }
                     if *running {
                         // Centred in the padding under the icon.
                         let centre_x = (slot.left + slot.right) as f32 / 2.0;
@@ -315,6 +333,43 @@ fn paint_icon(canvas: &mut Bitmap, slot: Rect, icon: Option<&Bitmap>) {
     }
 }
 
+/// Each extra window lays another copy of the icon on top of it, shifted up
+/// and to the right by this fraction of the icon's size per layer, like a
+/// pile of cards. At most two copies are added, however many windows there
+/// are.
+const STACK_STEP: f32 = 0.065;
+const STACK_LAYERS: usize = 2;
+/// Layers are told apart by elevation, as in Material: each one casts a
+/// soft shadow on the one beneath it. Strength, softness and drop are
+/// fractions of the icon's size, except the opacity.
+const STACK_SHADOW_OPACITY: f32 = 0.55;
+const STACK_SHADOW_BLUR: f32 = 0.04;
+const STACK_SHADOW_DROP: f32 = 0.025;
+
+/// An app with several windows: copies of its icon piled on top of it, each
+/// a little higher and further right, so the dock shows at a glance that
+/// there is more than one. Every layer is the icon at full colour; only
+/// shadows separate them.
+fn paint_stacked(canvas: &mut Bitmap, slot: Rect, icon: &Bitmap, windows: usize) {
+    let side = slot.width() as f32;
+    let step = side * STACK_STEP;
+    let blur = (side * STACK_SHADOW_BLUR).round().max(1.0) as u32;
+    let drop = (side * STACK_SHADOW_DROP).round() as i32;
+    let shadow = icon.shadow(STACK_SHADOW_OPACITY, blur);
+    let margin = 2 * blur as i32;
+    let layers = (windows - 1).min(STACK_LAYERS);
+    // The icon in its slot first; each copy on top casts its shadow onto the
+    // one beneath.
+    for layer in 0..=layers {
+        let shift = (step * layer as f32).round() as i32;
+        let (x, y) = (slot.left + shift, slot.top - shift);
+        if layer > 0 {
+            canvas.draw(&shadow, x - margin, y - margin + drop);
+        }
+        canvas.draw(icon, x, y);
+    }
+}
+
 /// The Start button: a tile with a 3x3 grid of dots.
 fn paint_launcher(canvas: &mut Bitmap, slot: Rect) {
     fill_tile(canvas, slot, LAUNCHER_TILE);
@@ -328,5 +383,101 @@ fn paint_launcher(canvas: &mut Bitmap, slot: Rect) {
             let y = centre.1 + row as f32 * pitch;
             canvas.fill_circle(x, y, radius, LAUNCHER_GLYPH);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in icon: a rounded square with a disc on it.
+    fn sample_icon(side: u32, color: Color) -> Bitmap {
+        let mut icon = Bitmap::new(side, side);
+        let s = side as f32;
+        icon.fill_rounded_rect(0.0, 0.0, s, s, s * 0.22, color);
+        icon.fill_circle(s / 2.0, s / 2.0, s * 0.3, Color::rgba(255, 255, 255, 255));
+        icon
+    }
+
+    #[test]
+    fn a_stack_shows_more_than_a_single_icon() {
+        let icon = sample_icon(48, Color::rgba(40, 120, 220, 255));
+        let slot = Rect::new(20, 10, 68, 58);
+        let ink = |b: &Bitmap| b.pixels().iter().filter(|p| *p >> 24 > 0).count();
+
+        let mut single = Bitmap::new(100, 70);
+        paint_icon(&mut single, slot, Some(&icon));
+        let mut two = Bitmap::new(100, 70);
+        paint_stacked(&mut two, slot, &icon, 2);
+        let mut three = Bitmap::new(100, 70);
+        paint_stacked(&mut three, slot, &icon, 5);
+
+        assert!(ink(&two) > ink(&single));
+        assert!(ink(&three) > ink(&two));
+    }
+
+    /// Writes the dock's stacks with real icons to
+    /// target/dock-stack-preview-icons.bmp, for tuning the look.
+    #[test]
+    #[ignore = "writes a preview image; needs the real app icons"]
+    fn preview_stack_with_real_icons() {
+        let _com = crate::platform::process::Apartment::enter();
+        let scale = 1.25f32;
+        let m = layout::Metrics::for_scale(scale);
+        let sources = [
+            (r"shell:AppsFolder\Chrome", 1usize),
+            (r"shell:AppsFolder\Chrome", 2),
+            (r"shell:AppsFolder\Chrome", 4),
+            (r"shell:AppsFolder\com.squirrel.Discord.Discord", 2),
+            (
+                r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+                3,
+            ),
+            (r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude", 2),
+        ];
+        let icons: Vec<(Bitmap, usize)> = sources
+            .iter()
+            .map(|(source, n)| (icon::load(source, m.icon as u32).expect(source), *n))
+            .collect();
+        let row_w = m.padding * 2 + icons.len() as i32 * (m.icon + m.gap) - m.gap;
+        let row_h = m.padding * 2 + m.icon;
+        let mut sheet = Bitmap::new(row_w as u32, row_h as u32);
+        sheet.fill_rounded_rect(
+            0.0,
+            0.0,
+            row_w as f32,
+            row_h as f32,
+            m.corner_radius,
+            BACKDROP,
+        );
+        for (i, (icon, windows)) in icons.iter().enumerate() {
+            let left = m.padding + i as i32 * (m.icon + m.gap);
+            let slot = Rect::new(left, m.padding, left + m.icon, m.padding + m.icon);
+            if *windows > 1 {
+                paint_stacked(&mut sheet, slot, icon, *windows);
+            } else {
+                paint_icon(&mut sheet, slot, Some(icon));
+            }
+        }
+        std::fs::write("target/dock-stack-preview-icons.bmp", sheet.to_bmp()).unwrap();
+    }
+
+    /// Writes stacked stand-in icons to target/dock-stack-preview.bmp.
+    #[test]
+    #[ignore = "writes a preview image"]
+    fn preview_stack() {
+        let mut canvas = Bitmap::new(260, 90);
+        canvas.fill_rounded_rect(0.0, 0.0, 260.0, 90.0, 18.0, BACKDROP);
+        let icon = sample_icon(56, Color::rgba(220, 70, 50, 255));
+        for (i, windows) in [1usize, 2, 4].into_iter().enumerate() {
+            let left = 20 + i as i32 * 80;
+            let slot = Rect::new(left, 16, left + 56, 72);
+            if windows > 1 {
+                paint_stacked(&mut canvas, slot, &icon, windows);
+            } else {
+                paint_icon(&mut canvas, slot, Some(&icon));
+            }
+        }
+        std::fs::write("target/dock-stack-preview.bmp", canvas.to_bmp()).unwrap();
     }
 }

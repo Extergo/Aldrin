@@ -331,6 +331,26 @@ impl Bitmap {
         }
     }
 
+    /// A soft drop shadow of this bitmap's shape: black, `opacity` at its
+    /// densest, blurred by `radius`. It is larger than the bitmap by
+    /// `2 * radius` on every side, so draw it `2 * radius` up and left of
+    /// where the bitmap goes (plus any offset).
+    pub fn shadow(&self, opacity: f32, radius: u32) -> Bitmap {
+        let margin = 2 * radius;
+        let mut out = Bitmap::new(self.width + 2 * margin, self.height + 2 * margin);
+        let keep = opacity.clamp(0.0, 1.0);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let alpha = (self.pixels[(y * self.width + x) as usize] >> 24) as f32 * keep;
+                // Premultiplied black is just alpha.
+                out.pixels[((y + margin) * out.width + x + margin) as usize] =
+                    (alpha.round() as u32) << 24;
+            }
+        }
+        out.blur(radius);
+        out
+    }
+
     /// Multiplies every channel by `factor` (0 = black, 1 = unchanged).
     pub fn darken(&mut self, factor: f32) {
         let keep = (factor.clamp(0.0, 1.0) * 256.0) as u32;
@@ -545,6 +565,21 @@ mod tests {
     use super::*;
 
     const WHITE: Color = Color::rgba(255, 255, 255, 255);
+
+    #[test]
+    fn a_shadow_is_black_soft_and_padded() {
+        let mut b = Bitmap::new(20, 20);
+        b.fill_rounded_rect(0.0, 0.0, 20.0, 20.0, 0.0, WHITE);
+        let shadow = b.shadow(0.5, 2);
+        assert_eq!((shadow.width(), shadow.height()), (28, 28));
+        let centre = shadow.pixel(14, 14);
+        assert_eq!(centre & 0x00FF_FFFF, 0, "colour channels stay black");
+        assert!((120..=130).contains(&(centre >> 24)), "{centre:#x}");
+        // Soft: fainter at the original edge than in the middle, nothing in
+        // the far corner.
+        assert!(shadow.pixel(4, 14) >> 24 < centre >> 24);
+        assert_eq!(shadow.pixel(0, 0), 0);
+    }
 
     #[test]
     fn rgba_premultiplies() {
