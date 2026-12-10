@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::apps::{self, AppIdentity, AppList, ClickAction, WindowId};
+use crate::dock::peek::{self as dock_peek, HoverPeek};
 use crate::dock::{self, Dock};
+use crate::geometry::Point;
 use crate::guardian;
 use crate::hotkeys::Hotkey;
 use crate::launcher::{self, Launcher, Request};
@@ -17,13 +19,17 @@ use crate::menubar::{self, Click, Item as BarItem, MenuBar};
 use crate::pins::Pins;
 use crate::platform::taskbar::Suppressor;
 use crate::platform::window::{Event, Handler, MenuEntry, Window};
-use crate::platform::{agent, keyboard, monitor, overview, session, shell, status, toplevel};
+use crate::platform::{agent, keyboard, monitor, overview, peek, session, shell, status, toplevel};
 use crate::shelf::{self, Item};
 
 /// A slow heartbeat that re-asserts everything the event-driven paths are
 /// supposed to keep true. It makes missed notifications self-healing.
 const RECONCILE_TIMER: usize = 100;
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Drives the window picker's open and close delays while it is involved.
+const PEEK_TIMER: usize = 400;
+const PEEK_INTERVAL: Duration = Duration::from_millis(50);
 
 const MENU_QUIT: u32 = 1;
 
@@ -76,6 +82,9 @@ pub struct App {
     frontmost: Option<Frontmost>,
     /// App names already worked out, by identity key.
     names: HashMap<String, String>,
+    /// The window picker above a stacked icon.
+    peek: HoverPeek,
+    peek_ticking: bool,
 }
 
 impl App {
@@ -95,6 +104,8 @@ impl App {
             menu_bar: MenuBar::new(window, window.notifier(), monitor::primary()),
             frontmost: None,
             names: HashMap::new(),
+            peek: HoverPeek::default(),
+            peek_ticking: false,
         };
         app.refresh();
         window.start_timer(RECONCILE_TIMER, RECONCILE_INTERVAL);
@@ -173,6 +184,9 @@ impl App {
     fn refresh_dock(&mut self) {
         let items = shelf::arrange(self.pins.apps(), self.apps.apps());
         if items != self.items {
+            if self.peek.is_open() {
+                self.close_peek();
+            }
             self.dock.set_items(&items);
             self.items = items;
         }
@@ -230,12 +244,10 @@ impl App {
         }
     }
 
-    /// The right-click menu for an app.
-    fn app_menu(&mut self, identity: &AppIdentity, pinned: bool) {
-        let running = self.apps.find(&identity.key);
-        let sources = running.map_or(&identity.icon_sources, |app| &app.identity.icon_sources);
-        let new_window = shell::new_window_executable(sources);
-        let windows: Vec<_> = running
+    /// An app's windows, most recently active first.
+    fn windows_of(&self, identity: &AppIdentity) -> Vec<AppWindow> {
+        self.apps
+            .find(&identity.key)
             .map(|app| app.windows.as_slice())
             .unwrap_or_default()
             .iter()
@@ -244,7 +256,71 @@ impl App {
                 title: toplevel::title(id),
                 minimized: toplevel::is_minimized(id),
             })
-            .collect();
+            .collect()
+    }
+
+    /// The pointer moved: the window picker opens when it rests on an app
+    /// with several windows, and closes when it has left both.
+    fn peek_pointer(&mut self, position: Point) {
+        let over_item = self
+            .dock
+            .item_at_screen(position)
+            .filter(|&index| matches!(self.items.get(index), Some(Item::App { windows, .. }) if *windows > 1));
+        let over_panel = peek::bounds().is_some_and(|panel| panel.contains(position));
+        let action = self.peek.on_pointer(Instant::now(), over_item, over_panel);
+        self.peek_act(action);
+    }
+
+    fn peek_act(&mut self, action: dock_peek::Action) {
+        match action {
+            dock_peek::Action::Open(index) => self.open_peek(index),
+            dock_peek::Action::Close => self.close_peek(),
+            dock_peek::Action::None => {}
+        }
+        let wants = self.peek.is_active();
+        if wants != self.peek_ticking {
+            if wants {
+                self.window.start_timer(PEEK_TIMER, PEEK_INTERVAL);
+            } else {
+                self.window.stop_timer(PEEK_TIMER);
+            }
+            self.peek_ticking = wants;
+        }
+    }
+
+    fn open_peek(&mut self, index: usize) {
+        let Some(Item::App { identity, .. }) = self.items.get(index).cloned() else {
+            return self.close_peek();
+        };
+        let Some((icon, dock_top)) = self.dock.icon_on_screen(index) else {
+            return self.close_peek();
+        };
+        let windows = self.windows_of(&identity);
+        let monitor = self.dock.monitor();
+        let layout =
+            dock_peek::layout(windows.len(), icon, dock_top, monitor.bounds, monitor.scale);
+        log::info!(
+            "window picker for {}: {} windows",
+            identity.key,
+            windows.len()
+        );
+        peek::show(windows, layout, monitor.scale, self.window);
+        self.dock.set_pinned(Instant::now(), true);
+    }
+
+    /// Closes the window picker, whatever opened it.
+    fn close_peek(&mut self) {
+        self.peek.close();
+        peek::close();
+        self.dock.set_pinned(Instant::now(), false);
+    }
+
+    /// The right-click menu for an app.
+    fn app_menu(&mut self, identity: &AppIdentity, pinned: bool) {
+        let running = self.apps.find(&identity.key);
+        let sources = running.map_or(&identity.icon_sources, |app| &app.identity.icon_sources);
+        let new_window = shell::new_window_executable(sources);
+        let windows = self.windows_of(identity);
         let menu = AppMenu::new(AppState {
             windows: &windows,
             focused: toplevel::foreground(),
@@ -494,6 +570,11 @@ impl Handler for App {
                 self.menu_bar.on_pointer(now, position, dy, relative, || {
                     toplevel::foreground_is_fullscreen(screen)
                 });
+                self.peek_pointer(position);
+            }
+            Event::Timer(PEEK_TIMER) => {
+                let action = self.peek.on_tick(Instant::now());
+                self.peek_act(action);
             }
             Event::Timer(menubar::ANIMATION_TIMER) => self.menu_bar.on_tick(Instant::now()),
             Event::Timer(dock::ANIMATION_TIMER) => self.dock.on_tick(Instant::now()),
@@ -510,6 +591,7 @@ impl Handler for App {
             Event::Timer(_) => {}
             Event::WindowsChanged => self.refresh(),
             Event::Click(point) => {
+                self.close_peek();
                 self.menu_bar.close_panel();
                 // A click on the dock dismisses the Apps window, as one on
                 // the Dock dismisses Spotlight; the Apps button toggles it.
@@ -519,11 +601,15 @@ impl Handler for App {
                 }
             }
             Event::ContextMenu(point) => {
+                self.close_peek();
                 self.menu_bar.close_panel();
                 self.launcher.close();
                 self.context_menu(self.dock.item_at(point));
             }
-            Event::OverviewSelected(window) => self.show_window(window),
+            Event::OverviewSelected(window) => {
+                self.close_peek();
+                self.show_window(window);
+            }
             Event::Drawer(input) => {
                 if let Some(request) = self.launcher.on_input(input) {
                     self.drawer_menu(request);
@@ -544,6 +630,7 @@ impl Handler for App {
             }
             Event::PressedOutside => self.dock.dismiss(Instant::now()),
             Event::Hotkey(hotkey) => {
+                self.close_peek();
                 self.menu_bar.close_panel();
                 self.hotkey(hotkey);
             }

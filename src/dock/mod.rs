@@ -7,6 +7,7 @@
 
 pub mod autohide;
 mod layout;
+pub mod peek;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -172,6 +173,38 @@ impl Dock {
     /// given to [`set_items`](Self::set_items).
     pub fn item_at(&self, point: Point) -> Option<usize> {
         self.layout.slot_at(point)
+    }
+
+    /// Which item a point on screen is on, while the dock is fully up.
+    pub fn item_at_screen(&self, point: Point) -> Option<usize> {
+        if !self.on_screen || self.autohide.visibility(Instant::now()) < 1.0 {
+            return None;
+        }
+        let origin = self.layout.origin_at(1.0);
+        self.layout
+            .slot_at(Point::new(point.x - origin.x, point.y - origin.y))
+    }
+
+    /// An item's icon on screen with the dock fully up, and the dock's top
+    /// edge: where to anchor something that opens above the icon.
+    pub fn icon_on_screen(&self, index: usize) -> Option<(Rect, i32)> {
+        let origin = self.layout.origin_at(1.0);
+        let slot = self.layout.slots.get(index)?;
+        Some((
+            Rect::new(
+                slot.left + origin.x,
+                slot.top + origin.y,
+                slot.right + origin.x,
+                slot.bottom + origin.y,
+            ),
+            origin.y,
+        ))
+    }
+
+    /// Keeps the dock up while something attached to it is open.
+    pub fn set_pinned(&mut self, now: Instant, pinned: bool) {
+        self.autohide.set_pinned(now, pinned);
+        self.sync(now);
     }
 
     /// Recomputes tiles and layout from the current items and metrics.

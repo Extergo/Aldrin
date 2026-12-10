@@ -30,10 +30,11 @@ thread_local! {
     static OVERVIEW: RefCell<Option<Overview>> = const { RefCell::new(None) };
 }
 
-struct Thumbnail(isize);
+/// A live view of another window, drawn by the compositor into ours.
+pub(super) struct Thumbnail(isize);
 
 impl Thumbnail {
-    fn new(destination: HWND, source: WindowId, bounds: Rect) -> Option<Self> {
+    pub(super) fn new(destination: HWND, source: WindowId, bounds: Rect) -> Option<Self> {
         // SAFETY: both handles identify top-level windows. This wrapper owns
         // the registration and unregisters it even if the size query fails.
         unsafe {
@@ -65,6 +66,17 @@ impl Thumbnail {
             .ok()?;
             Some(thumbnail)
         }
+    }
+}
+
+impl Thumbnail {
+    /// The size of what the compositor has for the source window. For a
+    /// minimised window this is its last picture before minimising, or
+    /// just its small minimised title bar if it has none.
+    pub(super) fn source_size(&self) -> Option<(i32, i32)> {
+        // SAFETY: queries a registration this object owns.
+        let size = unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()?;
+        Some((size.cx, size.cy))
     }
 }
 

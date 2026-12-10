@@ -20,6 +20,7 @@ pub mod menubar;
 pub mod monitor;
 pub mod overview;
 pub mod panel;
+pub mod peek;
 mod popup;
 pub mod press;
 pub mod process;

@@ -78,6 +78,9 @@ pub struct AutoHide {
     /// Brought up from the keyboard: stays up without the pointer until the
     /// pointer has visited it, or it is dismissed.
     summoned: bool,
+    /// Kept up by something attached to the dock (the window picker), even
+    /// with the pointer away from it.
+    pinned: bool,
 }
 
 impl AutoHide {
@@ -89,6 +92,21 @@ impl AutoHide {
             edge_since: None,
             held: false,
             summoned: false,
+            pinned: false,
+        }
+    }
+
+    /// Keeps the dock up while something attached to it is open, such as
+    /// the window picker above an icon. Unpinning lets it hide as usual if
+    /// the pointer is away.
+    pub fn set_pinned(&mut self, now: Instant, pinned: bool) {
+        self.settle(now);
+        self.pinned = pinned;
+        if let Phase::Shown { left_at } = self.phase {
+            let away = !(self.held || self.summoned || self.pinned);
+            self.phase = Phase::Shown {
+                left_at: if away { left_at.or(Some(now)) } else { None },
+            };
         }
     }
 
@@ -154,7 +172,7 @@ impl AutoHide {
                 self.track_push(now, pointer);
             }
             Phase::Shown { left_at } => {
-                let left_at = if self.held || self.summoned {
+                let left_at = if self.held || self.summoned || self.pinned {
                     None
                 } else {
                     left_at.or(Some(now))
@@ -235,7 +253,7 @@ impl AutoHide {
             self.phase = match toward {
                 Target::Hidden => Phase::Hidden,
                 Target::Shown => Phase::Shown {
-                    left_at: (!self.held && !self.summoned).then_some(now),
+                    left_at: (!self.held && !self.summoned && !self.pinned).then_some(now),
                 },
             };
         }
@@ -300,6 +318,22 @@ mod tests {
         a.on_tick(now);
         assert_eq!(a.visibility(now), 1.0);
         now
+    }
+
+    #[test]
+    fn a_pinned_dock_stays_up_until_unpinned() {
+        let mut a = AutoHide::new(Timing::default());
+        let now = shown(&mut a, Instant::now());
+        a.set_pinned(now, true);
+        a.on_pointer(now + ms(10), AWAY);
+        a.on_tick(now + Duration::from_secs(5));
+        assert_eq!(a.visibility(now + Duration::from_secs(5)), 1.0);
+        let unpinned = now + Duration::from_secs(5);
+        a.set_pinned(unpinned, false);
+        a.on_tick(unpinned + ms(301));
+        let gone = unpinned + ms(301) + ms(250);
+        a.on_tick(gone);
+        assert_eq!(a.visibility(gone), 0.0);
     }
 
     #[test]

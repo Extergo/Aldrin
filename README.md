@@ -25,6 +25,10 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
   pile of cards: each extra window lays a copy on top, a little higher and
   further right, up to two, set apart by soft shadows. (An Andril addition; the
   macOS Dock shows one icon however many windows there are.)
+- Rest the pointer on a stacked icon and a picker opens above it with a
+  live thumbnail and the title of each window, most recent first; click one
+  to bring it forward. It closes when the pointer leaves both, and never
+  takes focus from the window you are in. (Also an Andril addition.)
 - Minimised windows are grouped under their app icon. Right-click the icon
   to restore a specific window. If all of the app's windows are minimised,
   clicking its icon restores the most recently active one.
