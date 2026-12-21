@@ -13,9 +13,8 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindow,
     GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
+    PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow,
+    ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
 };
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR, interface, w};
 
@@ -313,33 +312,6 @@ pub fn activate(id: WindowId) {
             let _ = ShowWindow(window, SW_RESTORE);
         }
         let _ = SetForegroundWindow(window);
-    }
-}
-
-/// Brings several windows to the front as a group, in the order given: the
-/// first ends up on top with focus, the rest stacked directly beneath it.
-pub fn raise(windows: &[WindowId]) {
-    let Some((&top, rest)) = windows.split_first() else {
-        return;
-    };
-    activate(top);
-    let mut above = hwnd(top);
-    for &id in rest {
-        let window = hwnd(id);
-        // SAFETY: restacks a window by handle without moving, resizing or
-        // focusing it. Asynchronous, so a hung app cannot stall the dock.
-        let _ = unsafe {
-            SetWindowPos(
-                window,
-                Some(above),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            )
-        };
-        above = window;
     }
 }
 

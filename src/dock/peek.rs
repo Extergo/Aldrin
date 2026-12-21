@@ -82,11 +82,15 @@ impl HoverPeek {
         } else if let Some((item, since)) = self.resting
             && now.duration_since(since) >= OPEN_DELAY
         {
-            self.resting = None;
-            self.open = Some(item);
-            return Action::Open(item);
+            return self.open_now(item);
         }
         Action::None
+    }
+
+    pub fn open_now(&mut self, item: usize) -> Action {
+        self.close();
+        self.open = Some(item);
+        Action::Open(item)
     }
 
     /// Forgets everything, for when the picker is closed by other means (a
@@ -158,6 +162,16 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn clicking_opens_immediately_and_cancels_pending_hover() {
+        let mut p = HoverPeek::default();
+        let t = Instant::now();
+        p.on_pointer(t, Some(1), false);
+        assert_eq!(p.open_now(2), Action::Open(2));
+        assert!(p.is_open());
+        assert_eq!(p.on_tick(t + ms(500)), Action::None);
     }
 
     #[test]

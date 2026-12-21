@@ -75,37 +75,25 @@ pub struct App {
 /// What clicking an app's dock icon should do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClickAction {
-    /// Bring these windows to the front together, the first one on top.
-    Raise(Vec<WindowId>),
-    /// Un-minimise this window and bring it to the front.
-    Restore(WindowId),
+    Minimize(WindowId),
+    Activate(WindowId),
+    ShowPicker,
 }
 
 impl App {
-    /// Activate the app's visible windows as a group. When all its windows
-    /// are minimised, restore the most recently active one.
     pub fn click_action(
         &self,
         foreground: Option<WindowId>,
         is_minimized: impl Fn(WindowId) -> bool,
     ) -> Option<ClickAction> {
-        let mut open: Vec<WindowId> = self
-            .windows
-            .iter()
-            .copied()
-            .filter(|&window| !is_minimized(window))
-            .collect();
-
-        if open.is_empty() {
-            return self.windows.first().copied().map(ClickAction::Restore);
-        }
-        if let Some(index) = open.iter().position(|&window| Some(window) == foreground) {
-            if open.len() == 1 {
-                return None;
+        match self.windows.as_slice() {
+            [] => None,
+            &[window] if foreground == Some(window) && !is_minimized(window) => {
+                Some(ClickAction::Minimize(window))
             }
-            open[..=index].rotate_right(1);
+            &[window] => Some(ClickAction::Activate(window)),
+            _ => Some(ClickAction::ShowPicker),
         }
-        Some(ClickAction::Raise(open))
     }
 }
 
@@ -306,30 +294,33 @@ mod tests {
     const NONE_MINIMIZED: fn(WindowId) -> bool = |_| false;
 
     #[test]
-    fn clicking_a_background_app_raises_all_its_open_windows() {
-        let action = app(&[1, 2, 3]).click_action(Some(id(50)), NONE_MINIMIZED);
-        assert_eq!(action, Some(ClickAction::Raise(vec![id(1), id(2), id(3)])));
+    fn grouped_clicks_show_the_picker_regardless_of_focus_or_minimisation() {
+        let group = app(&[1, 2]);
+        for focus in [None, Some(id(2)), Some(id(50))] {
+            for count in 0..=2 {
+                assert_eq!(
+                    group.click_action(focus, |w| group.windows[..count].contains(&w)),
+                    Some(ClickAction::ShowPicker)
+                );
+            }
+        }
     }
 
     #[test]
-    fn minimised_windows_stay_minimised_when_the_app_is_raised() {
-        let action = app(&[1, 2, 3]).click_action(None, |window| window == id(2));
-        assert_eq!(action, Some(ClickAction::Raise(vec![id(1), id(3)])));
-    }
-
-    #[test]
-    fn clicking_the_app_in_front_keeps_focus_and_raises_its_other_windows() {
-        assert_eq!(app(&[1]).click_action(Some(id(1)), NONE_MINIMIZED), None);
+    fn single_window_clicks_minimise_or_activate() {
+        let single = app(&[1]);
         assert_eq!(
-            app(&[1, 2]).click_action(Some(id(2)), NONE_MINIMIZED),
-            Some(ClickAction::Raise(vec![id(2), id(1)]))
+            single.click_action(Some(id(1)), NONE_MINIMIZED),
+            Some(ClickAction::Minimize(id(1)))
         );
-    }
-
-    #[test]
-    fn clicking_an_app_with_everything_minimised_restores_the_most_recent() {
-        let action = app(&[4, 5]).click_action(Some(id(50)), |_| true);
-        assert_eq!(action, Some(ClickAction::Restore(id(4))));
+        assert_eq!(
+            single.click_action(Some(id(2)), NONE_MINIMIZED),
+            Some(ClickAction::Activate(id(1)))
+        );
+        assert_eq!(
+            single.click_action(None, |_| true),
+            Some(ClickAction::Activate(id(1)))
+        );
     }
 
     #[test]

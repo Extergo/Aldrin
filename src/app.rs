@@ -203,13 +203,13 @@ impl App {
             }
             Some(Item::App { identity, .. }) => {
                 self.launcher.close();
-                self.click_app(&identity);
+                self.click_app(index, &identity);
             }
             None => {}
         }
     }
 
-    fn click_app(&mut self, identity: &AppIdentity) {
+    fn click_app(&mut self, index: usize, identity: &AppIdentity) {
         let Some(app) = self.apps.find(&identity.key) else {
             log::info!("click on {}: launching", identity.key);
             shell::launch(&identity.icon_sources);
@@ -218,11 +218,12 @@ impl App {
         let action = app.click_action(toplevel::foreground(), toplevel::is_minimized);
         log::info!("click on {}: {action:?}", identity.key);
         match action {
-            Some(ClickAction::Raise(windows)) => {
-                toplevel::raise(&windows);
-                self.apps.note_activated(windows[0]);
+            Some(ClickAction::Minimize(window)) => toplevel::minimize(window),
+            Some(ClickAction::ShowPicker) => {
+                let action = self.peek.open_now(index);
+                self.peek_act(action);
             }
-            Some(ClickAction::Restore(window)) => self.show_window(window),
+            Some(ClickAction::Activate(window)) => self.show_window(window),
             None => {}
         }
     }

@@ -14,8 +14,9 @@ andril autostart on|off  # start at sign-in, or stop doing so
 
 Push the pointer into the bottom edge of the screen to reveal the dock.
 
-- Click an app to bring its visible windows forward with the most recently used
-  one focused. Click a closed app to open it.
+- Click a closed app to open it. For one window, click to focus or restore it,
+  or to minimise it if focused. For multiple windows, click the stacked icon
+  to open the thumbnail picker immediately.
 - Right-click an app to select a window by title or choose **Show All Windows**
   for a visual overview. Use the arrow keys and Enter to choose a window, and
   Escape to dismiss the overview.
@@ -30,8 +31,7 @@ Push the pointer into the bottom edge of the screen to reveal the dock.
   to bring it forward. It closes when the pointer leaves both, and never
   takes focus from the window you are in. (Also an Andril addition.)
 - Minimised windows are grouped under their app icon. Right-click the icon
-  to restore a specific window. If all of the app's windows are minimised,
-  clicking its icon restores the most recently active one.
+  to restore a specific window, or select it from the thumbnail picker.
 - The grid button on the left opens the Apps window. Right-click it to quit Andril.
 - Press and release the **Windows key** on its own to bring the dock up
   without the mouse. It stays until you click somewhere else or press the
