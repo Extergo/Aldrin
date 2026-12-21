@@ -29,6 +29,7 @@ pub enum Item {
     System,
     /// The frontmost app's name, in bold.
     App,
+    Tray,
     Network,
     Sound,
     Battery,

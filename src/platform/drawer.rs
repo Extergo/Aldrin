@@ -203,6 +203,10 @@ impl Drawer {
 /// Copies what is on screen inside `area`, for the panel's frosted glass.
 /// Call it while the Apps window is hidden, or it would copy itself.
 pub fn capture(area: Rect) -> Option<Bitmap> {
+    capture_screen(area, false)
+}
+
+pub(super) fn capture_screen(area: Rect, layered: bool) -> Option<Bitmap> {
     let (width, height) = (area.width(), area.height());
     if width <= 0 || height <= 0 {
         return None;
@@ -228,7 +232,11 @@ pub fn capture(area: Rect) -> Option<Bitmap> {
                     Some(screen),
                     area.left,
                     area.top,
-                    SRCCOPY,
+                    if layered {
+                        SRCCOPY | windows::Win32::Graphics::Gdi::CAPTUREBLT
+                    } else {
+                        SRCCOPY
+                    },
                 )
                 .is_ok();
                 let pixels = copied.then(|| {

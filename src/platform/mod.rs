@@ -31,6 +31,7 @@ pub mod system;
 pub mod taskbar;
 pub mod text;
 pub mod toplevel;
+pub mod tray;
 pub mod window;
 
 use windows::Win32::Foundation::{HWND, RECT};

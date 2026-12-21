@@ -437,6 +437,7 @@ impl App {
         match click.item {
             BarItem::System => self.system_menu(click.anchor),
             BarItem::App => self.frontmost_menu(click.anchor),
+            BarItem::Tray => crate::platform::tray::toggle(click.anchor),
             BarItem::Network => {
                 if !shell::open_location("ms-availablenetworks:") {
                     keyboard::send_shortcut(&[VK_LWIN, VK_A]);

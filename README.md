@@ -42,6 +42,21 @@ Kept apps are saved in `%APPDATA%\Andril\pins.txt`.
 
 ## The menu bar
 
+Click the down chevron beside the network icon to open Windows 11's hidden
+tray icons below the bar. Click again to close the tray. The bar stays
+visible while the tray is open.
+
+Andril draws a glass panel around Explorer's live icons. Clicks go directly
+to Windows, including right-clicks and double-clicks. If Andril cannot
+match the icons to their buttons, it leaves the native panel visible.
+The chevron currently requires English Windows 11. If Explorer's overflow
+is unavailable, Andril opens Taskbar settings.
+
+Keep the Windows taskbar at the bottom so auto-hide can release its screen
+space. To move a pinned icon into the panel, turn
+off its switch under **Other system tray icons** and leave the hidden
+icon menu enabled.
+
 What the taskbar showed that the dock does not, in a strip along the top
 of the screen as on macOS.
 
@@ -244,13 +259,12 @@ cargo test
 
 ## Not built yet
 
-- Tray icons from other apps (Discord, Steam and the like); they live in
-  Explorer's hidden taskbar
+- Direct display of pinned tray icons in the top bar
 - Notifications inside Andril (Windows only lets packaged apps read them)
 - Bluetooth device lists and Now Playing in Control Center
 - Dragging apps into, around and out of the dock
 - Magnification, hover labels, attention bounce
-- Tray icons, jump lists, window previews
+- Jump lists, window previews
 - Multiple monitors (the dock lives on the primary display)
 - GPU compositing; the dock is currently drawn on the CPU and slid with a
   timer, behind the `Window::present` / `move_to` boundary

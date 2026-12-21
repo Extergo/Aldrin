@@ -26,7 +26,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use super::class_name;
+use super::{class_name, monitor};
+use crate::geometry::Rect;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 const PRIMARY_CLASS: &str = "Shell_TrayWnd";
 const SECONDARY_CLASS: &str = "Shell_SecondaryTrayWnd";
@@ -95,7 +98,8 @@ impl Suppressor {
         if self.released {
             return;
         }
-        if !auto_hide_enabled() {
+        let top = top_taskbar();
+        if top.is_none() && !auto_hide_enabled() {
             set_auto_hide(true);
         }
         for taskbar in taskbar_windows() {
@@ -129,7 +133,9 @@ impl Drop for Suppressor {
 /// Shows every taskbar window and sets auto-hide to `auto_hide`. Safe to
 /// call from any process at any time, whether or not anything is suppressed.
 pub fn restore(auto_hide: bool) {
-    set_auto_hide(auto_hide);
+    if top_taskbar().is_none() {
+        set_auto_hide(auto_hide);
+    }
     for taskbar in taskbar_windows() {
         // SAFETY: showing a window by handle; a stale handle is ignored.
         let _ = unsafe { ShowWindow(taskbar, SW_SHOWNOACTIVATE) };
@@ -229,4 +235,23 @@ unsafe extern "system" fn on_window_shown(
     if class == PRIMARY_CLASS || class == SECONDARY_CLASS {
         hide(window);
     }
+}
+
+// Windows disables native auto-hide for a top-aligned taskbar. Skip the
+// auto-hide request for a full-width primary taskbar at the actual top edge.
+fn top_taskbar() -> Option<Rect> {
+    let mut rect = RECT::default();
+    // SAFETY: constant class name and valid output buffer.
+    unsafe {
+        let hwnd = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+    let bar = Rect::from(rect);
+    let screen = monitor::primary().bounds;
+    (bar.left == screen.left
+        && bar.right == screen.right
+        && bar.top == screen.top
+        && bar.height() > 0
+        && bar.bottom < screen.bottom)
+        .then_some(bar)
 }

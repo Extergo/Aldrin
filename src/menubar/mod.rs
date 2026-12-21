@@ -303,6 +303,8 @@ impl MenuBar {
     }
 
     pub fn on_tick(&mut self, now: Instant) {
+        self.autohide
+            .set_pinned(now, crate::platform::tray::is_active());
         self.autohide.on_tick(now);
         self.sync(now);
     }
@@ -316,6 +318,9 @@ impl MenuBar {
                     return None;
                 }
                 self.close_panel();
+                if item == Item::Tray {
+                    self.autohide.set_pinned(Instant::now(), true);
+                }
                 let origin = self.last_origin.unwrap_or_default();
                 Some(Click {
                     item,
@@ -421,7 +426,7 @@ impl MenuBar {
 /// The panel a status item opens; the menus at the left have none.
 fn kind_for(item: Item) -> Option<Kind> {
     match item {
-        Item::System | Item::App => None,
+        Item::System | Item::App | Item::Tray => None,
         Item::Network => Some(Kind::Network),
         Item::Sound => Some(Kind::Sound),
         Item::Battery => Some(Kind::Battery),
@@ -440,6 +445,8 @@ fn item_for(kind: Kind) -> Item {
     }
 }
 
+const TRAY_CHEVRON: char = '\u{e70d}';
+
 fn contents(fonts: &Fonts, shown: &Shown) -> Contents {
     let px = |logical: f32| (logical * fonts.scale).round() as i32;
     let icon = |glyph: char| fonts.icons.measure(&glyph.to_string());
@@ -448,7 +455,10 @@ fn contents(fonts: &Fonts, shown: &Shown) -> Contents {
         let width = fonts.bold.measure(&shown.app_name).min(px(MAX_APP_NAME));
         left.push((Item::App, width));
     }
-    let mut right = vec![(Item::Network, icon(shown.status.network.glyph()))];
+    let mut right = vec![
+        (Item::Tray, icon(TRAY_CHEVRON)),
+        (Item::Network, icon(shown.status.network.glyph())),
+    ];
     if let Some(sound) = shown.status.sound {
         right.push((Item::Sound, icon(sound.glyph())));
     }
@@ -483,6 +493,7 @@ fn paint(fonts: &Fonts, layout: &Layout, shown: &Shown, open: Option<Item>) -> B
         match item {
             Item::System => paint_system(&mut canvas, x, content, height),
             Item::App => text_at(&mut canvas, &fonts.bold, &shown.app_name, TEXT),
+            Item::Tray => text_at(&mut canvas, &fonts.icons, &TRAY_CHEVRON.to_string(), TEXT),
             Item::Network => {
                 let color = match shown.status.network {
                     status::Network::Offline => DIM,
